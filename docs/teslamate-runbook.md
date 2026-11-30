@@ -180,7 +180,7 @@ names (`elixir/lib/teslamate/vehicles/vehicle.ex`, tag v4.5.0; these line number
   OpenAPI `pricing_category` metadata marks only `vehicle_data` and `nearby_charging_sites` as paid Data.
   That last point is third-party corroboration — the fleetwire crate's reading of Tesla's OpenAPI — not a
   Tesla page.
-- The paid parked-car loop is `try_to_suspend` (`:2066-2160`). With streaming it runs
+- The paid parked-car loop is `try_to_suspend` (`:2066-2158`). With streaming it runs
   `{suspend_after_idle_min, suspend_min, i} = {3, 10, 2}`: sentry mode, preconditioning or dog mode
   re-checks at `30 * i` = **60 s, hardcoded**, and those checks *are* `vehicle_data`; `:user_present`
   uses `default_interval()`; update / doors / trunk / power-usage / unlocked use `default_interval() * 2`;
@@ -214,16 +214,21 @@ What these values cost is **latency on a parked car**. The `:asleep`/`:offline` 
 two hours instead of thirty minutes, and the `try_to_suspend` cases that use `default_interval() * 2` went
 from a 600 s re-check to a 2400 s one. The hardcoded 60 s sentry / dog-mode / preconditioning loop is
 untouched, so a car that refuses to fall asleep is still noticed inside a minute. Driving detail comes
-from the stream, not from polling — which is the right trade only while the stream is up, so §10's "is the
-stream still working" check is load-bearing for this table, not cosmetic.
+from the stream, not from polling — which is the right trade only while the stream is up, so the check that
+says whether it is up is load-bearing for this table, not cosmetic. That check is §9's forwarder row: the
+forwarder counts instead of logging, so a `forwarded` counter that is not advancing while a car is awake
+means the stream is down, and driving detail is being bought with `POLLING_DEFAULT_INTERVAL` polls
+instead of received for free.
 
 Two things about this that are counterintuitive and were both got wrong here once:
 
 - **Pairing a car for streaming makes polling spend worse, not better.** A car TeslaMate can reach is a
   car it treats as `online`, and `online` is the state that runs the paid `try_to_suspend` loops instead
-  of the free asleep path. Measured occupancy 2026-11-23 → 11-30: the Model Y reads online 58% of the
-  time (97.4 h of 168 h), the Model 3 38%. Online time is the bill — but not through
-  `POLLING_ONLINE_INTERVAL`, for the reason in the list above.
+  of the free asleep path — but only while the car *stays* there. One that can fall asleep leaves `:online`
+  for the free 10-minute suspended path, so what bills is online **and unable to fall asleep**: sentry
+  mode, dog mode, preconditioning, doors open, unlocked. Measured occupancy 2026-11-23 → 11-30: the Model
+  Y reads online 58% of the time (97.4 h of 168 h), the Model 3 38%. Online-and-awake time is the bill —
+  but not through `POLLING_ONLINE_INTERVAL`, for the reason in the list above.
 - **Streaming itself is essentially free.** Two days of real streaming measured **EUR 0.03 total**, in
   the Streaming Signals bucket. Poll less, not stream less.
 
@@ -235,7 +240,9 @@ default is silently ignored. Raising is free; lowering is not possible.
 **How to re-measure this**, because everything above is a prediction again until it is checked:
 developer.tesla.com → the TeslaMate application → **Metrics**, *Cost (EUR)*, *Last 7 days*. Read the Data
 bucket and take **both** readings, because the unit is unresolved: divide the cost by the published
-$0.002 to read it as requests, or divide it by 9 to read it as polls. They answer different questions. The request reading is the
+$0.002 to read it as requests, or divide it by 9 to read it as polls. The rate card is USD and that chart
+is EUR, so the division is parity arithmetic and not an invoice — it is close enough to pick a lever and
+not close enough to reconcile a bill. They answer different questions. The request reading is the
 one that decides whether the account stays live, because the $10 discount is measured in money; the poll
 reading is the only one that can be checked against the state machine above. Two traps in that chart:
 **2026-11-27 reads a hard zero** while both cars were demonstrably being polled, so a missing bar is a
