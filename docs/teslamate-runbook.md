@@ -1032,6 +1032,14 @@ the path from the car to TeslaMate carries vehicle data:
 | a frame reaching TeslaMate (§4's synthetic publish, but better: a real one) | **yes.** `tesla-streaming` has logged **2345 `data:update` frames** pushed to a TeslaMate websocket — 2089 for `LRWYHCEK6PC004910`, 256 for `5YJ3F7EBXKF523805` — spanning 2026-11-19 09:16:16Z to 2026-11-25 12:51:30Z, carrying GPS, odometer, SoC and shift state (`…,23603.97,70,,,42.461907,-2.430161,0,P,,,`). TeslaMate did not merely receive them, it acted on one: `2026-11-25 12:45:09.398 [info] Online / Start of drive initiated by: %TeslaApi.Stream.Data{time: ~U[2026-11-25 12:45:09.273Z], odometer: 23601.889840905482, soc: 71, est_lat: 42.474581, est_lng: -2.401617, power: 0, shift_state: "R"}`. A drive **started by a stream frame**, not by polling. |
 | sustained volume, and `forwarded` compared against `publish` | **they match.** `cmdstat_publish:calls=3671` against `{"connected":true,"forwarded":3671,"rejected":0,"lastPost":"ok"}` — publish equals forwarded, nothing rejected, over the forwarder's whole uptime. In the same window the car's `socket_disconnected` counters read `V` = 656, 452, 808, 1142 and 640 **bytes** across five sessions, which is a parked car's worth of data, not a stall. |
 
+Re-proven on 2026-11-29 after a full day of driving, so this is not a one-session accident: **4668
+frames** delivered to TeslaMate across 05:00–16:00Z, and **3 of that day's 7 drive starts were
+stream-initiated** (`%TeslaApi.Stream.Data` at 05:27:20Z, 13:12:14Z, 13:14:40Z) while the other 4 came
+from polling (`%TeslaApi.Vehicle.State.Drive`). Read that ratio correctly: **a polling-initiated drive
+is not evidence of a broken stream.** Whichever path notices the shift change first wins the race, and
+polling at 30 s while driving often does. What the stream buys is the density between polls, not the
+switch itself.
+
 Still open after that: **a long high-rate trip.** The frames above came from two cars in ordinary use,
 one of them a drive with real shift changes; the promise-chain serialisation §5 warns about has not
 been watched under a sustained burst, and `rejected` has never been non-zero for any reason at all.
