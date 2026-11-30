@@ -38,6 +38,11 @@ the arithmetic). Home Assistant's Tesla integration has never been part of that 
 nothing in this repo can see it. A cost nobody is budgeting is a cost that eventually spends the
 discount, which is exactly what happened.
 
+> **Note, 2026-11-30.** That pointer is stale. The polling intervals were re-derived on 2026-11-24 and
+> again on 2026-11-30, and `teslamate.yaml:95-99` is the `TESLA_API_HOST` block, not the polling
+> comment. The live arithmetic is `docs/teslamate-runbook.md` §3. The argument above stands unchanged:
+> an unbudgeted second consumer is what spent the discount.
+
 ## 2. What was measured, and from where
 
 All of this was measured 2026-11-23 from **this workspace, which is a pod on the titan cluster**

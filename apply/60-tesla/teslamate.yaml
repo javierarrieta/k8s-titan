@@ -116,42 +116,41 @@ spec:
         # Let's Encrypt, so the certificate is valid and accepting invalid ones would only be a
         # hole. If streaming ever fails to connect, the certificate is the bug to fix.
         #
-        # Spec §3.1. TeslaMate's documented defaults are driving 2.5 s, charging 5 s, online 60 s,
-        # asleep 30 s, default 15 s. Realtime detail comes from the telemetry stream, not from
-        # polling; polling only has to notice state changes. A car TeslaMate can reach is a car it
-        # treats as `online`, so it gets polled at the online interval instead of the asleep one —
-        # pairing a car for streaming can raise polling spend, which is not the intuition.
+        # TeslaMate's documented defaults are driving 2.5 s, charging 5 s, online 60 s, asleep 30 s,
+        # default 15 s. Realtime detail comes from the telemetry stream, not from polling; polling only
+        # has to notice state changes. A car TeslaMate can reach is a car it treats as `online`, and
+        # `online` is the state that runs the paid polling loops, so pairing a car for streaming can
+        # raise polling spend, which is not the intuition.
         #
-        # Set from the dashboard on 2026-11-30, replacing arithmetic this file got wrong twice. The
-        # bill is metered per ENDPOINT GROUP, not per request. Measured over the last 7 days, Cost
-        # (EUR) view: EUR 8.21, about EUR 35/month, and every euro of it is the Data bucket. The rate
-        # is EUR 2.00 per 1,000 units — each day divides out to 1.98-2.00 — and one TeslaMate poll is
-        # NINE units, because tesla_api/vehicle.ex:63 asks for
-        #   charge_state;climate_state;closures_state;drive_state;gui_settings;location_data;
-        #   vehicle_config;vehicle_state;vehicle_data_combo
-        # in a single call and that list is a literal with no env var behind it. There is no
-        # endpoint-trimming lever here. Effective price is therefore about EUR 18 per 1,000 polls, and
-        # the $1.50 per 1,000 calls this file used to quote was low by roughly 12x once a call means a
-        # poll. The 9x model fits every day in that window: 778 units on 2026-11-26, a day both cars
-        # sat still, is 86 polls across two cars; 150 on 2026-11-28 is 17.
+        # Set from the dashboard on 2026-11-30. The measured figures, the unresolved metering-unit
+        # question, and the re-measurement procedure live in docs/teslamate-runbook.md §3. That section
+        # owns the arithmetic and this file deliberately keeps no second copy of it. What is
+        # load-bearing here is what these knobs do and do not control at the pinned v4.5.0, in
+        # lib/teslamate/vehicles/vehicle.ex:
         #
-        # EUR 10/month is about 18 polls a day across BOTH cars, so these are the quarter-rate set:
-        # roughly 22 polls/day, about EUR 11/month. The price is latency on a parked car — a state
-        # change is noticed up to an hour late at the online interval and two hours at the asleep
-        # interval — and driving detail now comes from the stream. If the stream is down for a whole
-        # trip, position resolution is POLLING_DEFAULT_INTERVAL, not the driving interval:
-        # vehicle.ex:1237 and :1522 both do `if streaming?(data), do: default_interval(), else:
-        # driving_interval()`. POLLING_DRIVING_INTERVAL only applies when the stream is NOT connected,
-        # which makes it the least important number here and is why it went 30 -> 120 rather than
-        # further.
+        #   POLLING_ONLINE_INTERVAL is near-inert: read at two places only (:575, :579), both inside the
+        #     {:error, :vehicle_in_service} branch. A parked online car never reaches either.
+        #   POLLING_ASLEEP_INTERVAL, and the suspended path, poll GET /api/1/vehicles/{vin}, which is
+        #     not a paid category — fetch/2 (:1835-1889) sets allow_vehicle_data? = false there.
+        #   POLLING_DEFAULT_INTERVAL is the only one of the four that cuts a paid loop: try_to_suspend
+        #     (:2066-2160) uses it DOUBLED, and :1237 and :1522 make it the driving interval while the
+        #     stream is UP — `if streaming?(data), do: default_interval(), else: driving_interval()`.
+        #     POLLING_DRIVING_INTERVAL therefore applies only when the stream is NOT connected, which is
+        #     why it went 30 -> 120 rather than further.
+        #   POLLING_CHARGING_INTERVAL is a floor, not the interval: determince_interval/1 (:2434) is
+        #     `round(250 / charger_power) |> min(20) |> max(charging_interval())`, so 600 s is 6 polls
+        #     an hour on the cable, not 9.
+        #   POLLING_MINIMUM_INTERVAL is deliberately UNSET. It is the only env var that bounds the
+        #     hardcoded 60 s sentry / dog-mode / preconditioning re-check in try_to_suspend (30 * i,
+        #     i = 2 under streaming), which is the dominant paid loop for a parked car with the stream
+        #     up. Setting it raises every state at once, including the ones that need to stay quick, so
+        #     it is a decision rather than a default.
         #
-        # Left alone, and the next candidate: charging at 600 s is 9 polls an hour, 81 units, about
-        # EUR 0.16 a night per car on a charger. Charging curves move on a minutes scale, so 1800 s
-        # would be defensible; it is untouched because it was not part of the measured decision and an
-        # overnight charge is a steady term rather than a surprise.
-        #
-        # Streaming stays free by comparison: two days of real streaming measured EUR 0.03 total, in
-        # the Streaming Signals bucket. Poll less, not stream less.
+        # The ceiling these values answer to: Tesla gives each ACCOUNT a $10/month discount, and an
+        # application that exceeds its billing limit is disabled and loses every Fleet Telemetry
+        # configuration permanently. That has already happened once — runbook §11 and the 2026-11-23
+        # spec. Raising an interval cannot increase spend. What it buys is latency on a parked car: up
+        # to an hour at the online interval, two hours at the asleep interval.
         #
         # Note the floor: `interval/2` in lib/teslamate/vehicles/vehicle.ex does
         # `String.to_integer(x) |> max(default)`, so these values are FLOORED at TeslaMate's defaults
