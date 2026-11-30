@@ -116,57 +116,89 @@ scope.
 
 ## 3. Polling budget
 
-The Fleet API metered-bills `vehicle_data` at about **$1.50 per 1,000 calls**, with a Discovery-tier
-cap of **200 device-data calls per vehicle per day**. TeslaMate's documented defaults — driving 2.5 s,
-charging 5 s, online 60 s, asleep 30 s, default 15 s — blow that cap inside a single commute and cost
-roughly **$65/month**. The values in `apply/60-tesla/teslamate.yaml` are:
+**The metering unit is the endpoint group, not the request, and this section got that wrong for six
+weeks.** Measured 2026-11-30 from the developer dashboard (TeslaMate's own application; Home
+Assistant's integration has been disabled since 2026-11-24 and contributes nothing): **EUR 8.21 over
+the last 7 days, about EUR 35/month**, and every euro of it sits in the **Data** bucket. The rate is
+**EUR 2.00 per 1,000 units** — each day divides out to 1.98–2.00 — and one TeslaMate poll is **nine
+units**, because `tesla_api/vehicle.ex:63` requests:
+
+```
+charge_state;climate_state;closures_state;drive_state;gui_settings;location_data;
+vehicle_config;vehicle_state;vehicle_data_combo
+```
+
+in a single `vehicle_data` call. That list is a string literal with no env var behind it, so there is
+**no endpoint-trimming lever** — the intervals are the only knob. Effective price is therefore about
+**EUR 18 per 1,000 polls**, and the $1.50 per 1,000 calls this section quoted was low by roughly
+**12×** once a "call" means a poll.
+
+The 9× reading is inference from the dashboard, not a published Tesla rule, but it is the only one
+that fits: on 2026-11-26, a day both cars sat still, the meter read 778 units. At one unit per poll
+that is 389 polls per car, which the configured intervals cannot produce and which the 200-call
+per-vehicle limit should have throttled — we saw two `:too_many_request` responses in eight days, both
+on 2026-11-30. At nine units per poll it is 86 polls across two cars, which is exactly what parked
+cars do. 150 units on 2026-11-28 is 17 polls, also plausible. Treat the 200 device-data calls per
+vehicle per day as a limit in **polls** and the money as metered in **groups**.
+
+The values in `apply/60-tesla/teslamate.yaml`, set 2026-11-30 from the above:
 
 | env | value | why |
 |---|---|---|
-| `POLLING_DRIVING_INTERVAL` | 30 s | realtime detail comes from the telemetry stream, not from polling; polling only has to notice state changes |
-| `POLLING_CHARGING_INTERVAL` | 600 s | charge curves are minutes-slow. Was 60 s, which is 1,440 calls/day — **$64.80/month** for a car that sits on a charger |
-| `POLLING_ONLINE_INTERVAL` | 900 s | a parked online car is not changing. Was 300 s = 288 calls/day = **$13/month** |
-| `POLLING_ASLEEP_INTERVAL` | 1800 s | an asleep car should not be woken by the poller |
-| `POLLING_DEFAULT_INTERVAL` | 300 s | the in-between state. With a stream connected, driving-state updates arrive on this interval too (`vehicle.ex`: `if streaming?(data), do: default_interval()`) |
+| `POLLING_DRIVING_INTERVAL` | 120 s | Nearly dead weight while streaming works — see the `streaming?` note below. It only applies when the stream is **not** connected |
+| `POLLING_CHARGING_INTERVAL` | 600 s | Charge curves are minutes-slow. **Left alone and the next candidate**: 9 polls/hour is 81 units, about EUR 0.16 a night per car on the cable |
+| `POLLING_ONLINE_INTERVAL` | 3600 s | A parked reachable car is not changing. This is the dominant term — see occupancy below |
+| `POLLING_ASLEEP_INTERVAL` | 7200 s | An asleep car should not be woken by the poller |
+| `POLLING_DEFAULT_INTERVAL` | 1200 s | **This is the driving cost while streaming.** `vehicle.ex:1237` and `:1522` both do `if streaming?(data), do: default_interval(), else: driving_interval()` |
 
-**The budget is per account, and there are two cars.** The original derivation — "roughly 190
-calls/day ≈ $8.60/month, inside the $10 discount" — was written for one vehicle and is simply wrong
-for two: Tesla's `$10/month` discount is **per account**, and its rate limits are per vehicle
-*shared across applications in that account*. Charging was the landmine, because the cost scales with
-hours-on-the-cable and nobody was counting those.
+**EUR 10/month is about 18 polls a day across both cars** (EUR 0.333/day = 167 units = ~18 polls). At
+the previous values the cars ran ~86 polls/day. The set above is the quarter-rate option: roughly
+**22 polls/day, about EUR 11/month** — close to the target, not under it, and two cars polling at
+anything like the old rates cannot fit in EUR 10 with this design.
 
-Pairing the Model Y for streaming made the polling bill **worse**, not better, which is
-counterintuitive enough to write down: a car TeslaMate can reach is a car it treats as `online`, so it
-gets polled at the online interval instead of the asleep one — a 6× difference at the old values.
-Streaming itself is the cheap path (delta-only, about $0.0067/hour/car), so the fix is to poll less,
-not to stream less.
+What that buys is **latency on a parked car**: a state change is noticed up to an hour late at the
+online interval and two hours at the asleep interval. Driving detail now comes from the stream, not
+from polling — which is the right trade only while the stream is up, so §10's "is the stream still
+working" check is load-bearing for this table, not cosmetic.
+
+Two things about this that are counterintuitive and were both got wrong here once:
+
+- **Pairing a car for streaming makes polling spend worse, not better.** A car TeslaMate can reach is
+  a car it treats as `online`, so it gets polled at the online interval instead of the asleep one.
+  Measured occupancy 2026-11-23→11-30: the Model Y reads online 60% of the time (97.4 h), the Model 3
+  38%. Online time is the bill.
+- **Streaming itself is essentially free.** Two days of real streaming measured **EUR 0.03 total**, in
+  the Streaming Signals bucket. Poll less, not stream less.
 
 All of these are **floored** at TeslaMate's own defaults by `interval/2`
-(`String.to_integer(x) |> max(default)` in `lib/teslamate/vehicles/vehicle.ex`), so a value below the
-default is silently ignored. Raising is free; lowering is not possible.
+(`String.to_integer(x) |> max(default)` in `lib/teslamate/vehicles/vehicle.ex` — defaults are driving
+2.5 s, charging 5 s, online 60 s, asleep 30 s, default 15 s), so a value below the default is silently
+ignored. Raising is free; lowering is not possible.
 
-| | predicted | measured after a week |
-|---|---|---|
-| device-data calls/day | ~80–100 per car at these values (was ~190 at the old ones) | **not measured — see §10** |
-| commands/day | ~0 (no remote commands in v1) | |
-| wakes/day | a few | |
-| streaming signals/day | large, and irrelevant at $1 per 150,000 | |
+**How to re-measure this**, because the table above is a prediction again until it is checked:
+developer.tesla.com → the TeslaMate application → **Metrics**, *Cost (EUR)*, *Last 7 days*. Read the
+Data bucket, and divide by 9 to get polls. Two traps in that chart: **2026-11-27 reads a hard zero**
+while both cars were demonstrably being polled, so a missing bar is a metrics gap and not a quiet day;
+and the *Number of Requests/Signals* axis is not the same series as cost — the stream delivered 4,668
+frames on 2026-11-29 while the bar read 495, so streaming signals are not in that count.
 
-If measured device-data is near or above 200/day, **raise the intervals**; do not add a payment method
-to cover a mistake. If the bill is above $0, the discount is gone and the intervals need re-deriving
-from the numbers, not from this table.
+If measured cost is above EUR 10/month, the levers in order of size are: `POLLING_ONLINE_INTERVAL`
+(dominant, because parked cars read online), `POLLING_DEFAULT_INTERVAL` (driving while streaming),
+`POLLING_CHARGING_INTERVAL`, then `POLLING_ASLEEP_INTERVAL`. Do not add a payment method to cover a
+mistake.
 
 **What those numbers cost is detection latency, and it compounds.** The state machine doubles the wait
 every time a check still finds the car `:asleep` or `:offline` —
 `{:next_state, {state, min(interval * 2, asleep_interval())}, data, schedule_fetch(interval, data)}` in
 `lib/teslamate/vehicles/vehicle.ex` — so a parked car is polled at 30 s, then 60, 120, 240 … up to the
-`POLLING_ASLEEP_INTERVAL` cap of 1800 s. **Nothing pushes to TeslaMate**, so waking the car by hand does
-not shorten the wait. Measured 2026-10-18: both cars entered `:offline` at 18:06:53 and no check came due
-for the following half hour, which made a woken car look dead. To see state now, use the wake-up control
-on the car page, or force a fetch with `kubectl -n apps rollout restart deploy/teslamate` — the state
-machine starts at `:start` and fetches immediately, which is why a restart always appears to "fix" it.
-Do not lower `POLLING_ASLEEP_INTERVAL` to chase this: at 1800 s a parked car costs ~48 calls/day, and
-300 s would put an all-day-asleep car at ~288/day, past the 200/day cap above.
+`POLLING_ASLEEP_INTERVAL` cap, now 7200 s. **Nothing pushes to TeslaMate**, so waking the car by hand
+does not shorten the wait. Measured 2026-10-18: both cars entered `:offline` at 18:06:53 and no check
+came due for the following half hour, which made a woken car look dead. To see state now, use the
+wake-up control on the car page, or force a fetch with `kubectl -n apps rollout restart deploy/teslamate`
+— the state machine starts at `:start` and fetches immediately, which is why a restart always appears to
+"fix" it. At 7200 s an all-day-asleep car costs 12 polls (108 units) a day, so the asleep interval is
+the cheapest term to lengthen and the most expensive to shorten; the online interval is where the money
+actually is.
 
 Related, and a reason not to over-react to flapping: current TeslaMate `main` carries a `pre_online_check`
 field because MCU2-upgraded cars wake for 2–3 minutes each hour for subsystem checks, and treating that
@@ -659,7 +691,7 @@ of them can be done by the agent.
 |---|---|
 | TeslaMate sign-in fails | `tesla-oauth` missing or wrong client id; region mismatch between the app and `TESLA_API_HOST` |
 | signed in, but "vehicle not responding" | the migrated token is undecryptable — sign out and in again (§7) |
-| car is awake but the dashboard stays stale for tens of minutes | the `:asleep`/`:offline` backoff, doubling up to `POLLING_ASLEEP_INTERVAL` (1800 s) — by design, see §3; force a fetch with the wake-up control or a pod restart |
+| car is awake but the dashboard stays stale for an hour or more | the `:asleep`/`:offline` backoff, doubling up to `POLLING_ASLEEP_INTERVAL` (7200 s), and a parked reachable car polled only at `POLLING_ONLINE_INTERVAL` (3600 s) — by design since 2026-11-30, see §3; force a fetch with the wake-up control or a pod restart |
 | pod restarts repeatedly; log shows `Stream connecting ...` then `hostname_check_failed` | the streaming host is serving a **wildcard** again. TeslaMate's Erlang client refuses wildcard SANs and crash-loops when a car comes online — §6, and `apply/40-certificates/tesla-streaming.yaml` |
 | `streaming.titan.arrieta.eu` does not resolve, yet the `Certificate` says `Ready` | the DNS-01 challenge node is shadowing the `*.titan` wildcard (RFC 4592 closest encloser). Ask with a name that should not exist: if `randomnothere.titan.arrieta.eu` resolves and `streaming` answers NODATA, that is it. Fix is an explicit A record in `public-dns-tf`, not anything in this repo — §6 |
 | no live data at all and you cannot tell whether anything ever arrived | ask the forwarder, not the logs: it counts instead of logging. `kubectl -n apps get pod -l app=tesla-forwarder -o wide` then curl its pod IP on `:8080` → `{"connected":true,"forwarded":0,"lastPost":"never"}` means the car has never sent a frame, which is §5 not having taken effect, not a broken pipeline |
@@ -880,7 +912,7 @@ this file depends on and the command that retires it.
 | the decoded Redis payload shape matches what the forwarder and bridge expect | §4's synthetic publish, then a frame reaching TeslaMate |
 | the Tesla app accepts `https://authorize.titan.arrieta.eu/callback` as a redirect URI | §5a's flow reaching the callback; Tesla rejects an unregistered URI before the login form appears |
 | Tesla honours a scoped-down refresh, so a `vehicle_device_data` grant survives `refresh.ex`'s hardcoded `openid email offline_access` | sign in via §5a, then wait past the first token refresh (≤1 h) and confirm `GET /api/1/vehicles` is not 401 — this is the single most likely silent failure in the whole pipeline |
-| the polling budget holds | a week of driving, then the developer dashboard's usage page, filled into §3 |
+| the polling budget holds | **metering is measured now** — §3, 2026-11-30: EUR 8.21 over 7 days at the old values, EUR 2.00 per 1,000 units, nine units per poll. What is still unmeasured is the quarter-rate set that replaced them: a week after it lands, read *Cost (EUR)* / *Last 7 days* on the dashboard and divide the Data bucket by 9. Target ~22 polls/day across both cars, ~EUR 11/month |
 | `nginx-unprivileged`'s UID 101 can read the mounted key | `kubectl -n apps logs deploy/tesla-wellknown` and the curl in §8 step 4 |
 | `tesla-boards` is reachable only through its own OIDC now that nothing stands in front of it | `curl -sSIL https://tesla-boards.titan.arrieta.eu/` and read the **last** hop before authentik: it must be `auth.titan.arrieta.eu/application/o/authorize/` with `redirect_uri=…%2Flogin%2Fgeneric_oauth` (Grafana issuing it) and **not** `…%2Foutpost.goauthentik.io%2Fcallback` (an outpost still in front). Measured on the already-ungated `grafana.titan`, the chain is `/` → `302 /login` → `307 /login/generic_oauth?redirectTo=` → `302` to that authorize URL, so a single `curl -sSI` on `/` shows only `Location: /login` and proves nothing either way — follow the redirects or the check reads as a failure on a correct deploy. Then `curl -sS -o /dev/null -w '%{http_code}\n' http://tesla-boards.titan.arrieta.eu/` → 404, i.e. the cleartext router really is gone. Committed bindings are not applied bindings — `make grafana-oidc-check` proves the tree, not authentik's database (§9). |
 | the boards keep polling past the outpost cookie's lifetime — the entire reason the gate came off | leave one dashboard open past ~10 min and confirm `/api/ds/query` keeps answering `200` with no 302 burst on that router. This is the §9 mechanism arriving through Grafana's XHR path; `docs/grafana-runbook.md` §10 carries the same open test for `grafana.titan`, and neither host has been watched end to end. |
