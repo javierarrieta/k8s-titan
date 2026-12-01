@@ -1,9 +1,10 @@
 # Tesla's own fleet-telemetry server, receiving the vehicle's real-time stream.
 #
 # This is the piece that makes the Fleet API affordable: the car pushes signals here, so TeslaMate
-# does not have to poll for them. Spec §2 is the arithmetic; the short version is that polling alone
-# runs about $65/month and blows the free 200 device-data calls per vehicle per day inside a single
-# trip.
+# does not have to poll for them. docs/teslamate-runbook.md §3 is the arithmetic and the record; the
+# short version, measured 2026-11-30 from the developer dashboard, is that polling is the entire Data
+# bucket and the stream cost about EUR 0.03 for two days of real driving. Whether a metered unit is a
+# request or an endpoint group is still open — §3 carries both readings and names what would settle it.
 apiVersion: v1
 kind: ConfigMap
 metadata:

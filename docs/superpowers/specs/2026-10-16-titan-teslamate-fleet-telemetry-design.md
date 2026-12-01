@@ -33,6 +33,12 @@ Two consequences that shape this spec:
 
 ## 2. What the official API costs, and why the defaults are unusable
 
+> **Superseded 2026-11-30** on the pricing below. The ~$1.50 per 1,000 figure is not Tesla's published
+> rate — it is $0.002 per request, i.e. $2.00 per 1,000 — and whether a metered unit is a request or an
+> endpoint group is unresolved. Measured spend for this deployment is several times the discount, not
+> inside it. `docs/teslamate-runbook.md` §3 is the live record. The table stays as written, because it is
+> what was believed on 2026-10-16 and the reasoning that follows depends on it.
+
 Fleet API is pay-per-use. *Verified* from Tesla's billing page, cross-checked against their own worked
 example (384 device-data + 4 commands + 4 wakes = $0.852):
 
@@ -80,6 +86,11 @@ application is *disabled* when it trips, not throttled.
 | T14 | Accept that rotating `teslamate-secrets` does **not** restart TeslaMate | Adding `apps` to Reloader. Reloader is scoped `watchGlobally: false, namespaces: [coder]` (`2026-10-07-titan-reloader-design.md` §3 R3) and widening it is a separate decision with its own blast radius. `ENCRYPTION_KEY` rotation is not a routine operation; when it happens, the rollout is manual and that is documented here rather than silently wrong |
 
 ### 3.1 The polling values, with the arithmetic
+
+> **Superseded 2026-11-30.** These five values were raised on 2026-11-24 and again on 2026-11-30, and the
+> 200-calls/vehicle/day cap this arithmetic targets is not the limit Tesla publishes today. Several of
+> these variables also turn out not to control a paid poll at all. `docs/teslamate-runbook.md` §3 is the
+> live record and names which of the five does what. The table stays as written.
 
 Upstream labels every `POLLING_*` variable "do not alter this setting unless you are certain of the
 implications", and that warning is right in general — it is written for the Owner API, where polling was
