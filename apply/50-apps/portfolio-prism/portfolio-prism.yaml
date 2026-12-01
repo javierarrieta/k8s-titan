@@ -24,6 +24,11 @@
 # 200. It proxies nothing to 127.0.0.1:8000 and adds no backend route to the list above. The proxied set
 # is still /api, /api-docs, /auth and /mcp.
 #
+# The rule was re-applied at v0.1.0-M7 and found nothing, which is the result wanted: `frontend/nginx.conf`
+# is byte-identical between the two tags (`git diff v0.1.0-M6 v0.1.0-M7 -- frontend/nginx.conf` prints
+# nothing), so the location set is the same seven and the Ingress reaches no path through nginx that it
+# did not reach before.
+#
 # WHY IT IS HERE AT ALL, AND WHY `apps`
 # It passes §3.1 of docs/superpowers/specs/2026-10-19-titan-app-scale-out-design.md on the hard list:
 # no own Certificate (the wildcard already serves the apex and `apps` is already on the Reflector
@@ -164,7 +169,15 @@ spec:
           # byte-identical across releases; a version tag does not. `tools/portfolio-prism-
           # check.py` enforces both halves: it refuses `:latest` and refuses two containers on
           # different tags, so this is a gate rather than a habit.
-          image: ghcr.io/javierarrieta/portfolio-prism/frontend:v0.1.0-M6
+          #
+          # v0.1.0-M7 moves the frontend BUILD stage from node:20-alpine — upstream EOL since 2026-04-30,
+          # and already gone from the nixpkgs package set, so a local build could not reproduce the image
+          # — to node:24-alpine, the major CI pins. The RUNTIME stage is still `nginx:1.27-alpine`, so
+          # nothing below about pid files, client_temp bodies, or binding :80 as root moves with it. The
+          # app repo compared the `dist/` produced by the two builders file-by-file and it was identical,
+          # so the served bundle changed only where M7 changed the app: the asset delete confirm and the
+          # performance axis. See the backend entry for the release as a whole.
+          image: ghcr.io/javierarrieta/portfolio-prism/frontend:v0.1.0-M7
           ports:
             - name: http
               containerPort: 80
@@ -200,7 +213,7 @@ spec:
             periodSeconds: 20
 
         - name: backend
-          # v0.1.0-M6, kept aligned with the frontend above. The Postgres-only change arrived in
+          # v0.1.0-M7, kept aligned with the frontend above. The Postgres-only change arrived in
           # v0.1.0-M1: the engine is no longer SQLite, and what runs before Rocket binds the port
           # is `sqlx::migrate!` applying backend_rust/migrations/ rather than the SQLite-era M5's
           # (v0.0.6-M5) in-process decimal migration, duplicate-row collapse and unique index — that
@@ -210,7 +223,34 @@ spec:
           # local-file work they replaced. Tagged by release, not by digest — see the frontend
           # pin above for why, and for what that gives up.
           #
-          # WHAT v0.1.0-M6 CHANGES HERE, and what it leaves alone. NO migration ships: `migrations/`
+          # WHAT v0.1.0-M7 CHANGES HERE, and what it leaves alone. The same four checks as the M6 bump,
+          # run at the tags rather than read off the release notes: `migrations/` is byte-identical since
+          # 0006, so `sqlx::migrate!` finds nothing to do and the 0006 rollback hazard below is untouched
+          # by this bump; the set of `env(...)` names the backend reads is identical at both tags, so
+          # MCP_ALLOWED_HOSTS below is still required and still the whole configuration surface; the
+          # Rocket route set across backend_rust/src is identical, so no OpenAPI path appears or moves;
+          # and backend_rust/src/agent/tools.rs is not in the diff at all, so the eleven tools named
+          # below are the eleven that ship. What changed is one error CLASSIFICATION here, and two panels
+          # in the SPA:
+          #   - a provider `404` carrying Yahoo's own not-found envelope (`chart.error.code` is
+          #     `"Not Found"`) is now `NoData` rather than `ProviderUnavailable`, so `GET
+          #     /api/portfolios/<id>/tax-summary` answers `422 {missing_prices:[…], retryable:false}`
+          #     naming the ticker — the live case is a broker export's Xetra ticker `GTQ1`, which Yahoo
+          #     knows only as `GTQ1.DE` — where it answered a retryable "provider unavailable" naming
+          #     nothing. A 5xx, and a 404 without that envelope (what a proxy in front of `YAHOO_BASE_URL`
+          #     answers when the endpoint has moved), stay outages. The `NoData => 422` mapping is not
+          #     new; it is in analytics.rs at M6 too. What is new is that an unknown symbol ever reaches
+          #     it, because at M6 the 404 was classified before the envelope was read.
+          #   - frontend only: the asset delete confirm is synchronous again (M6's bodiless probe made
+          #     the click look dead on a cold connection, and a failed probe replaced the question with
+          #     an error), and the performance axis prints the portfolio's currency instead of a
+          #     hardcoded `$`.
+          # The app repo's deploy note says either rollout order is safe this time — the two SPA changes
+          # need no backend support, and the new 422 is a shape the old UI already rendered. This manifest
+          # has no mixed window to reason about either way: one commit moves both containers and
+          # `strategy: Recreate` takes the old pod down first.
+          #
+          # WHAT v0.1.0-M6 CHANGED, AND STILL CHANGES. No migration ships: `migrations/`
           # is byte-identical between the M5 and M6 tags, so `sqlx::migrate!` finds nothing to do and
           # the 0006 rollback hazard described below is untouched by this bump. No new env var ships
           # either — the set of `env(...)` names the backend reads is the same at both tags, so
@@ -268,8 +308,12 @@ spec:
           # mixed-case spelling is invisible to the old binary's case-sensitive lookup: it tries to
           # insert a duplicate and dies on the raw index violation where it used to write a silent
           # duplicate. Roll image and database together, or first prove the audit reports zero
-          # mixed-case collisions. App repo docs/postgres-cutover.md has both options.
-          image: ghcr.io/javierarrieta/portfolio-prism/backend:v0.1.0-M6
+          # mixed-case collisions. App repo docs/postgres-cutover.md has both options. The app repo now
+          # keeps that argument as a standing constraint in docs/roadmap/pricing-identity.md (new at
+          # v0.1.0-M7): `assets.symbol` serves four jobs at once — the human's name for the holding, the
+          # in-portfolio uniqueness rule, the `historical_prices` key, and the provider query — and
+          # rewriting it into the provider's form is named there as the fix that must not be tried.
+          image: ghcr.io/javierarrieta/portfolio-prism/backend:v0.1.0-M7
           ports:
             # NOT named `http`. Named ports must be unique within a pod, and the Service below
             # resolves `targetPort: http`; two containers both calling their port `http` (8000 here,
@@ -350,7 +394,7 @@ spec:
             # ran and was verified on 2026-11-16. Reopening it is meant to be a deliberate two-file
             # change with a gate that objects, not a line added back out of habit.
             # AGENT_MCP_MOUNT is deliberately absent, and absent means ON: v0.1.0-M4 mounts eleven MCP
-            # tools at /mcp by default — still eleven at v0.1.0-M6, recounted at the tag — and the
+            # tools at /mcp by default — still eleven at v0.1.0-M7, recounted at the tag — and the
             # app's nginx.conf proxies that path, so
             # https://portfolio.titan.arrieta.eu/mcp is mounted the moment this rolls. That is the
             # operator's decision, made 2026-11-27, not an oversight — the agent surface is the point
