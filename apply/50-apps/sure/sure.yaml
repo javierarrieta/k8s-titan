@@ -286,8 +286,11 @@ data:
     # cookie_store.rb:66), and CacheStore does not - rack-session leaves @same_site nil when the
     # option is absent, so a naive switch would have silently dropped SameSite=Lax off a cookie that
     # has it today. httponly is Rack's default (rack-session DEFAULT_OPTIONS) and is written out so
-    # nobody has to look that up. `secure` is deliberately NOT added: CookieStore does not force it
-    # either, so leaving it out is parity, not an omission.
+    # nobody has to look that up. `secure` is NOT passed here, but not because no store forces it:
+    # it does not come from the session store at all. config.force_ssl = true
+    # (config/environments/production.rb:45) sets the cookie-jar defaults for every store, so the
+    # attribute survives the switch on its own. Measured on the live response after this shipped:
+    # `set-cookie: _sure_session=<32 hex>; path=/; expires=+1h; secure; httponly; samesite=lax`.
     Rails.application.config.session_store :cache_store,
       key: "_sure_session",
       cache: Rails.cache,
