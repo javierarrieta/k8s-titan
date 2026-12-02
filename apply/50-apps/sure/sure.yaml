@@ -226,6 +226,75 @@ spec:
     port: 6379
     targetPort: redis
 ---
+# ---------------------------------------------------------------------------
+# THE RACK SESSION MOVES OUT OF THE COOKIE. THIS IS THE FIX, NOT A TIDY-UP.
+# ---------------------------------------------------------------------------
+# Sure keeps the Rack session in the cookie itself: config/application.rb:32 sets
+# `config.session_store :cookie_store, key: "_sure_session"`. The OIDC callback writes the raw IdP
+# id_token into that session (app/controllers/sessions_controller.rb:309) and the only consumer is
+# build_idp_logout_url, i.e. RP-initiated logout — a nicety, not authentication.
+#
+# authentik's managed `profile` scope mapping puts the signer's ENTIRE group list into that token:
+# `"groups": [group.name for group in request.user.groups.all()]` (blueprints/system/
+# providers-oauth2.yaml, managed id goauthentik.io/providers/oauth2/scope-profile). That mapping is
+# bound by apply/10-secrets/authentik-sure-blueprint.yaml, whose comment claims "No groups scope,
+# which is consistent with not wiring role_mapping" — the groups arrive through `profile`, so no
+# groups scope was ever needed to get them. Sure would read them (OidcIdentity#extract_groups ->
+# apply_role_mapping!) but role_mapping is not configured here, so the claim is dead weight.
+#
+# MEASURED 2026-12-02. A logged-out browser's cookie: 1064 bytes on the wire, 765 bytes of session
+# JSON. At the callback Rails reported 4277 against its hard 4096 ceiling (MAX_COOKIE_SIZE, checked
+# on the serialized value alone: actionpack middleware/cookies.rb:612). The delta is ~2.4 KB of
+# JSON and the only keys the callback adds are id_token_hint and sso_login_provider, so the token
+# is ~2.3 KB. The controller had already authenticated and redirected — the raise lands in
+# commit_session, after the action, so the 302 leaves with no Set-Cookie and the browser stays
+# anonymous. Upstream we-promise/sure#1571 is exactly this; its fix PR #1577 was CLOSED UNMERGED, so
+# no Sure release carries it (checked v0.7.5, v0.7.6, v0.7.6-hotfix.2, v0.7.7, v2026.11.30 — all
+# still write id_token_hint, none ships a session_store initializer). Rails 8.1 offers no
+# chunked-cookie escape: the 4096 check is unconditional.
+#
+# CacheStore keeps only a session id in the cookie and puts the payload in Rails.cache, which
+# config/environments/production.rb:72-73 points at Redis whenever REDIS_URL is set — and it is,
+# through sure-secrets. Durable auth is untouched: that is the DB-backed Session model behind the
+# separate `_session_token` cookie, which is why a browser already logged in never noticed this.
+# One hour is generous for what has to survive an OAuth round trip.
+#
+# WHY A MOUNTED FILE: Sure has no env var for the session store, and the chart exposes
+# web.extraVolumes for exactly this insertion. `zz_` sorts after every shipped initializer,
+# including codespaces.rb, which re-declares the cookie store under its own condition.
+#
+# THE COST, honestly: sessions now live in sure-redis, which runs --maxmemory 384mb with noeviction
+# (see the Deployment above for why that policy is the one that must be hit first). A session is a
+# few hundred bytes with a 1h TTL — noise beside the AI batch cache. A Redis flush or restart
+# mid-login costs a user one retried login, because nothing durable lives here.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sure-session-store
+  namespace: sure
+  labels:
+    app: sure
+data:
+  zz_session_store.rb: |
+    # Mounted by apply/50-apps/sure/sure.yaml; the reasoning lives there.
+    #
+    # The key is a literal, not Sure::SESSION_COOKIE_KEY: an initializer that raises NameError at
+    # boot crash-loops the web tier and the literal cannot. Whatever is passed here IS the cookie
+    # name the middleware uses, so an upstream rename could not break this.
+    # Cookie attributes are stated, not inherited. CookieStore injects same_site from
+    # request.cookies_same_site_protection in its own constructor (actionpack middleware/session/
+    # cookie_store.rb:66), and CacheStore does not - rack-session leaves @same_site nil when the
+    # option is absent, so a naive switch would have silently dropped SameSite=Lax off a cookie that
+    # has it today. httponly is Rack's default (rack-session DEFAULT_OPTIONS) and is written out so
+    # nobody has to look that up. `secure` is deliberately NOT added: CookieStore does not force it
+    # either, so leaving it out is parity, not an omission.
+    Rails.application.config.session_store :cache_store,
+      key: "_sure_session",
+      cache: Rails.cache,
+      expire_after: 1.hour,
+      httponly: true,
+      same_site: :lax
+---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -669,12 +738,27 @@ spec:
       - name: storage
         persistentVolumeClaim:
           claimName: sure-storage
+      # Single-file mount, not a directory mount: mounting config/initializers as a directory would
+      # hide every initializer the image ships and the app would boot without them.
+      - name: session-store-initializer
+        configMap:
+          name: sure-session-store
       extraVolumeMounts:
       # /rails/storage is the path upstream mounts (docs/hosting/docker.md:196). Mounting it at the
       # wrong path does not fail anything — uploads silently land in the container's ephemeral
       # filesystem and disappear on the next pod, which is why the path is cited rather than guessed.
       - name: storage
         mountPath: /rails/storage
+      # A wrong path here fails LOUDLY, which is the other kind of good: Rails would boot without the
+      # file and the cookie overflow would come straight back, so verify by reading the live cookie
+      # size, not by trusting the rollout. subPath fixes the file at container start, so editing the
+      # ConfigMap needs a pod restart — `reloader.stakater.com/auto: "true"` above covers mounted
+      # ConfigMaps (Reloader README: auto "reloads the workload when any mounted ConfigMap or Secret
+      # is updated"), which is what makes an edit land instead of sitting there looking ignored.
+      - name: session-store-initializer
+        mountPath: /rails/config/initializers/zz_session_store.rb
+        subPath: zz_session_store.rb
+        readOnly: true
 
     worker:
       replicas: 1
