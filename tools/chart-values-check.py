@@ -46,9 +46,9 @@ HONEST LIMITS, in descending order of how much they should worry you:
      and reporting clean would be worse than no gate, so the skip names the release and
      is repeated in the summary. No release uses it today.
 
-  4. A version pin that is a semver range rather than an exact version is skipped out loud
-     for the same reason: the gate would render a chart Flux might not pick. Every pin in
-     this tree is exact.
+  4. A version pin that is not an exact semver version is skipped out loud for the same
+     reason: the gate would render a chart Flux might not pick. A prerelease suffix is exact
+     and renders (`0.7.6-hotfix.2`); `~0.27`, `2.0.x`, `>=1.2` and `1.0 - 2.0` do not.
 
   5. `helm template` is client-side. Nothing here asks the API server, so `make dry-run`
      still matters, and a chart that renders but whose CRD is absent from the cluster
@@ -62,6 +62,7 @@ Set CHART_CHECK_CACHE to a directory to keep pulled charts between runs.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -74,8 +75,21 @@ except ImportError:  # pragma: no cover - `make py-deps` guards this for the mak
     print("chart-values-check: PyYAML is missing - refusing to report clean", file=sys.stderr)
     sys.exit(2)
 
-# Characters that make a version constraint a range rather than an exact pin.
-RANGE_CHARS = ("x", "X", "*", ">", "<", "^", "~", "|")
+# An exact pin is a full semver triple, optionally with a prerelease and/or build suffix.
+# Anything else is a constraint Helm resolves at pull time, so rendering it would report on a
+# chart Flux might not pick.
+#
+# The test here used to be a substring scan for range characters, and it was wrong in BOTH
+# directions. The `x` in `0.7.6-hotfix.2` matched the wildcard `x`, so the sure release was
+# skipped out loud while being an exact pin - and because the skip is a note rather than a
+# failure, `make check` went green for a month on a chart nothing had rendered, which is the
+# exact PR #176 class of miss this gate exists to catch. Meanwhile `1.0 - 2.0`, a real hyphen
+# range, matched no range character at all and was rendered as though it were exact.
+EXACT_PIN = re.compile(
+    r"^\d+\.\d+\.\d+"
+    r"(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?"
+    r"(?:\+[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$"
+)
 
 
 def die(msg: str, code: int = 1) -> None:
@@ -163,8 +177,8 @@ def main() -> int:
             continue
 
         argv, version, url = resolve(ns, spec, sources)
-        if any(c in version for c in RANGE_CHARS):
-            skips.append(f"{name}: pin {version!r} is a range, not an exact version")
+        if not EXACT_PIN.match(version):
+            skips.append(f"{name}: pin {version!r} is not an exact semver version")
             continue
 
         where = cache / name
