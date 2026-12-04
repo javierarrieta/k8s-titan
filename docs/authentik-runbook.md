@@ -36,10 +36,26 @@ Layout under the bucket, per cluster name:
 
 ```
 postgres/base/<backupId>/backup.info
-postgres/base/<backupId>/data.tar
-postgres/wals/<timeline>/<segment>
-postgres/wals/<timeline>/<segment>.<offset>.backup   # barman's history marker
+postgres/base/<backupId>/data.tar.gz                 # data.compression: gzip
+postgres/wals/<timeline>/<segment>.zst               # wal.compression: zstd
+postgres/wals/<timeline>/<segment>.<offset>.backup.zst  # history marker, also compressed
 ```
+
+Compression is set on `spec.backup.barmanObjectStore.data` and `.wal`, and the suffix goes
+on every object barman-cloud writes from that path — including the history marker, because
+`retrieve_wal_name` appends the extension to whatever basename it is handed rather than
+recognising WAL segments specifically.
+
+Two things follow. Before this change both names were bare — `data.tar` and `<segment>` —
+so for `retentionPolicy`'s 30 days the bucket holds mixed-compression backups, and a PITR
+target older than the change has to read both. That works because `barman-cloud-wal-restore`
+lists the prefix and identifies compression per object by suffix
+(`_identify_cloud_compression`) rather than from configuration, but it is proven by a drill,
+not by this sentence: once the window has rolled, run `./scripts/restore-drill.sh` with a
+recovery target predating the change. Second, the image carries no `zstd`, `lz4`, `bzip2` or
+`xz` binary — barman-cloud compresses in-process from Python modules the CNPG image
+installs. Anyone tempted to change the algorithm should read the comment block in
+`apply/30-databases/postgres.yaml` first.
 
 `retentionPolicy: 30d` is enforced by `barman-cloud-backup-delete` with the same
 credentials. An S3 lifecycle rule is a backstop for noncurrent versions, not retention —
