@@ -53,6 +53,43 @@ spec:
       destinationPath: s3://k8s-titan-pg-562256260016-eu-west-1-an
       # No endpointURL. Setting one is what you do for an S3-compatible store; against real
       # AWS it is at best redundant and at worst a second thing to get wrong.
+      #
+      # Compression was never configured here, so every base backup and every WAL segment
+      # went to S3 raw. Postgres data and WAL compress 3-4x and WAL is the bulk of the
+      # bucket, which makes this the cheapest saving on the whole backup path and the only
+      # one that costs no restore latency. #353 measured it against Glacier tiering and it
+      # wins on every axis - read that issue before anyone "improves" this with a lifecycle
+      # rule.
+      #
+      # Two different algorithms, because the two CRD enums differ and each choice is the
+      # best available inside its own enum: data.compression is gzip|bzip2|lz4|snappy (no
+      # zstd), wal.compression adds xz|zstd. zstd on WAL beats gzip on ratio and is far
+      # faster, and WAL archiving runs on the archive_command critical path where speed is
+      # the point. gzip on base backups is the best ratio of the four it allows, and they
+      # run once a day off any critical path, so gzip being slow costs nothing here.
+      #
+      # WHY THIS NEEDS NO COMPRESSION BINARY IN THE IMAGE - measured 2026-12-04, not
+      # assumed. ghcr.io/cloudnative-pg/postgresql:18.6 ships exactly one: gzip. There is
+      # no lz4, zstd, bzip2, xz or pigz on PATH. barman-cloud does not care, because it
+      # compresses in-process rather than forking - get_internal_compressor for WAL, tarfile
+      # modes for base backups - and the image installs barman[cloud,azure,snappy,google,
+      # zstandard,lz4], so zstandard, lz4 and snappy are importable from dist-packages.
+      # Recorded because the failure mode of getting this wrong is silent and expensive: a
+      # compression barman cannot run makes archive_command exit non-zero, unarchived WAL
+      # accumulates in pg_wal on vg0/pvc, and what eventually pages is the disk, not the
+      # backup.
+      data:
+        compression: gzip
+      wal:
+        compression: zstd
+      #
+      # The window this opens: WAL archived before this change is bare, WAL after it is
+      # .zst, and both sit in the bucket for retentionPolicy's 30d. barman-cloud-wal-restore
+      # copes - it lists the prefix and identifies compression per object by suffix
+      # (_identify_cloud_compression) rather than from configuration - but that is a reading
+      # of barman's source, so prove it rather than trust it. Once the window has rolled,
+      # run scripts/restore-drill.sh with a recovery target older than this change. Not
+      # tools/backup-restore-drill.sh: that one is the restic PV drill.
       s3Credentials:
         accessKeyId:     {name: s3-backup-secrets, key: ACCESS_KEY_ID}
         secretAccessKey: {name: s3-backup-secrets, key: SECRET_ACCESS_KEY}
