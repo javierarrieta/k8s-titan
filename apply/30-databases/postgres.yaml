@@ -32,6 +32,51 @@ spec:
     limits:
       cpu: "1"
       memory: 1Gi
+  # The only two Postgres GUCs this cluster overrides on purpose. Everything else comes
+  # from CloudNativePG's own global default set, which is why this block is two lines and
+  # not a transcription of whatever the live object happened to be carrying.
+  #
+  # The live Cluster carries a 23-key spec.postgresql.parameters block and git declares two
+  # of those keys. The other 21 are not drift and nobody set them: CloudNativePG's mutating
+  # webhook writes them. Default() (api/v1/cluster_defaults.go:52-112) merges the operator's
+  # global GUC defaults over whatever the user declared and assigns the whole rendered map
+  # back into spec.postgresql.parameters on every admission. Confirmed the way only
+  # managedFields can confirm: on the live Cluster kustomize-controller owns exactly
+  # backup/imageName/instances/resources/storage and NO field manager claims spec.postgresql
+  # at all - a client-written field always carries a field manager, so an ownerless one is
+  # defaulting. The values corroborate it independently, matching CNPG 1.30's documented
+  # global default set value for value.
+  #
+  # Two consequences, and they point the same way. Do not pin the other 21 here: they are
+  # the operator's settings rather than decisions, and freezing them means a future operator
+  # version that changes one of them silently does not. And do not expect them to vanish
+  # from `kubectl get cluster -o yaml` once this is applied - the webhook puts them straight
+  # back. The place to check that this override actually took effect is pg_settings, not the
+  # spec.
+  #
+  # archive_timeout is the one that was costing money, and the diagnosis in #347 was half
+  # wrong in a way that matters: 5min is CNPG's DEFAULT, not something anyone set. So
+  # "commit the drift to own it" would not have fixed it - delete the block and the
+  # operator puts 5min straight back. It has to be overridden deliberately. At 5min
+  # Postgres force-switches a segment every 300 s however little real WAL is in it, and
+  # archives it at the full 16 MiB; on a cluster generating 0.47 GB/day that made roughly
+  # 90% of the WAL prefix padding - 150 GB of a 206 GB bucket. At 1h the segment fills
+  # naturally in ~52 min at that write rate, so the timer stops firing while writes are
+  # flowing and still bounds the lag if they stall. sighup context, so CNPG reloads it
+  # without a restart.
+  #
+  # archive_mode stays explicit on purpose. It is the one key of that old block NOT in
+  # CNPG's global default list, and I did not find where the operator sets it, so this is
+  # not where to find out by experiment. If it went off, archiving would stop, WAL would
+  # pile up in pg_wal on vg0/pvc, and what pages is the disk, not the backup.
+  #
+  # #348 warns that dropping the block resets wal_level to replica and restarts the
+  # primary. That is upstream Postgres' default, not CloudNativePG's - CNPG deliberately
+  # overrides wal_level to logical. Dropping the key keeps logical.
+  postgresql:
+    parameters:
+      archive_mode: "on"
+      archive_timeout: "1h"
   # The second backup destination, and the reason spec 11.3's PV-backup override stops
   # being uncompensated. WAL archiving becomes continuous the moment a barmanObjectStore
   # exists; this block is the whole archive path (spec 7.1).
