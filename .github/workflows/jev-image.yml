@@ -92,9 +92,14 @@ jobs:
           # Digests the tree names: at the triggering commit, and at origin/main. They
           # differ exactly when this run is part of a pin-move PR, and both must survive.
           # origin/main is the cached ref - the checkout has it; no fetch needed.
+          # `|| true` guards the PIPELINE, not the reads: until the follow-up PR lands
+          # there is no jev.yaml anywhere, the reads print nothing, and grep exits 1 on no
+          # match — under pipefail that fails the assignment and kills the step before a
+          # single line prints (run 47683774966, first run on main, 2026-12-06). An empty
+          # keep-set is legitimate: the just-built digest is then the only thing to keep.
           KEEP=$( { git show "origin/main:apply/50-apps/jev/jev.yaml" 2>/dev/null || true; \
                     cat apply/50-apps/jev/jev.yaml 2>/dev/null || true; } \
-                  | grep -oE 'sha256:[0-9a-f]{64}' | sort -u )
+                  | grep -oE 'sha256:[0-9a-f]{64}' | sort -u || true )
           # printf on one line: a literal continuation line inside a run: | block would
           # start at column 0 and end the block scalar (this is how the first draft broke).
           KEEP="$(printf '%s\n%s' "$KEEP" "$JUST_BUILT")"
