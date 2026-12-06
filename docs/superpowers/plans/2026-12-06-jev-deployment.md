@@ -177,7 +177,7 @@ git commit -m "feat(secrets): jev API key, sops-encrypted, one stringData key (#
 ### Task 3: Image recipe and build workflow (spec D4, D5, D6, D7)
 
 > **Amended after PR #361 review (pre-merge):** the Step 2–3 embedded blocks below are the
-> final committed content, and six fixes went in after the first drafts: (1) the downloads
+> final committed content, and seven fixes went in after the first drafts: (1) the downloads
 > keep their release asset names — `SHA256SUMS.txt` lists asset names, so renamed downloads
 > (`jev.tar.gz` / `model.zip`) would have failed `sha256sum -c` on every build, confirmed
 > against the live sums file 2026-12-06; (2) both greps must find their line — a release
@@ -189,7 +189,16 @@ git commit -m "feat(secrets): jev API key, sops-encrypted, one stringData key (#
 > per-ref, so a branch dispatch and a main build cannot run at once and delete each
 > other's just-built digest; (6) the keep-set pipeline tolerates `jev.yaml` not existing
 > yet — `grep` exits 1 on no match, and under `pipefail` that killed the cleanup step on
-> the first run against main (run 47683774966) before jev.yaml's PR had landed.
+> the first run against main (run 47683774966) before jev.yaml's PR had landed; and (7)
+> cleanup authenticates its `gh api` calls with a **classic** PAT in repo secret
+> `GHCR_TOKEN` (scopes `read:packages` + `delete:packages`), not `GITHUB_TOKEN`, and
+> fails loudly when the secret is unset. Measured 2026-12-06 by a throwaway probe
+> branch (runs 47685638902, 47685814394, 47685958131): `GITHUB_TOKEN` gets HTTP 400
+> on `users/<owner>/packages` and `user/packages` and 404 on the repo-linked listing,
+> while ghcr.io's registry API — which the token can read — answers manifest DELETE
+> with 405 UNSUPPORTED. Listing is the only route to version ids, so a PAT is
+> unavoidable; fine-grained PATs do not work because the packages REST API accepts
+> classic tokens only.
 
 **Files:**
 - Create: `apply/50-apps/jev/Containerfile`
@@ -345,10 +354,23 @@ jobs:
           fetch-depth: 0
       - name: Compute keep-set and delete the rest
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # NOT GITHUB_TOKEN, measured 2026-12-06 (probe runs 47685638902, 47685814394,
+          # 47685958131): the Actions token is rejected by every package-listing
+          # endpoint - HTTP 400 on users/<owner>/ and user/, 404 on the repo-linked
+          # one - and ghcr.io's registry API, which the token CAN read (tags/list and
+          # HEAD manifests answer 200), refuses DELETE with 405 UNSUPPORTED. Listing is
+          # the only route to version ids, so cleanup authenticates with a classic PAT
+          # (scopes read:packages + delete:packages) in repo secret GHCR_TOKEN. Build
+          # and push keep GITHUB_TOKEN via permissions: packages: write; only the three
+          # gh api calls below use the PAT. Fine-grained PATs do not work: the packages
+          # REST API accepts classic tokens only.
+          GH_TOKEN: ${{ secrets.GHCR_TOKEN }}
           JUST_BUILT: ${{ needs.build.outputs.digest }}
         run: |
           set -euo pipefail
+          # Fail on the cause, not on a confusing 401 from gh: an unset or renamed
+          # secret arrives here empty.
+          [ -n "$GH_TOKEN" ] || { echo "FAIL: repo secret GHCR_TOKEN is not set - mint a classic PAT with scopes read:packages + delete:packages and: gh secret set GHCR_TOKEN --repo ${{ github.repository }}"; exit 1; }
           # Digests the tree names: at the triggering commit, and at origin/main. They
           # differ exactly when this run is part of a pin-move PR, and both must survive.
           # origin/main is the cached ref - the checkout has it; no fetch needed.
@@ -391,7 +413,7 @@ jobs:
             done < jev-versions.tsv
 ```
 
-Three things are verified on first run, not assumed (Review Focus 4): the `users/<owner>/packages` endpoint shape for a user-namespace image, the digest field name in the version metadata, and whether `GITHUB_TOKEN` carries enough `packages:` scope to DELETE. If any is wrong the build still succeeds and only this job fails — read its log first when storage looks unreclaimed.
+Two of the three first-run questions (Review Focus 4) are now answered by measurement, not assumption (2026-12-06, probe runs 47685638902, 47685814394, 47685958131): the `users/<owner>/packages` endpoint shape is right for a user-namespace image **but only for a classic PAT** — `GITHUB_TOKEN` gets HTTP 400 there, 404 on the repo-linked listing, and cannot DELETE at all because ghcr.io's registry API refuses manifest deletion with 405 UNSUPPORTED. That is amendment (7): repo secret `GHCR_TOKEN`. Still unverified until the first successful cleanup run is the digest field name in the version metadata (`container_metadata.config.digest` is the documented name and the fallback in the TSV is `.name`); if it is wrong the build still succeeds and only this job's keep/delete decisions degrade — read its log first when storage looks unreclaimed.
 
 - [ ] **Step 4: Commit.**
 

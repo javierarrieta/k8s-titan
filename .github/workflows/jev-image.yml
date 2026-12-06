@@ -85,10 +85,23 @@ jobs:
           fetch-depth: 0
       - name: Compute keep-set and delete the rest
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # NOT GITHUB_TOKEN, measured 2026-12-06 (probe runs 47685638902, 47685814394,
+          # 47685958131): the Actions token is rejected by every package-listing
+          # endpoint - HTTP 400 on users/<owner>/ and user/, 404 on the repo-linked
+          # one - and ghcr.io's registry API, which the token CAN read (tags/list and
+          # HEAD manifests answer 200), refuses DELETE with 405 UNSUPPORTED. Listing is
+          # the only route to version ids, so cleanup authenticates with a classic PAT
+          # (scopes read:packages + delete:packages) in repo secret GHCR_TOKEN. Build
+          # and push keep GITHUB_TOKEN via permissions: packages: write; only the three
+          # gh api calls below use the PAT. Fine-grained PATs do not work: the packages
+          # REST API accepts classic tokens only.
+          GH_TOKEN: ${{ secrets.GHCR_TOKEN }}
           JUST_BUILT: ${{ needs.build.outputs.digest }}
         run: |
           set -euo pipefail
+          # Fail on the cause, not on a confusing 401 from gh: an unset or renamed
+          # secret arrives here empty.
+          [ -n "$GH_TOKEN" ] || { echo "FAIL: repo secret GHCR_TOKEN is not set - mint a classic PAT with scopes read:packages + delete:packages and: gh secret set GHCR_TOKEN --repo ${{ github.repository }}"; exit 1; }
           # Digests the tree names: at the triggering commit, and at origin/main. They
           # differ exactly when this run is part of a pin-move PR, and both must survive.
           # origin/main is the cached ref - the checkout has it; no fetch needed.
