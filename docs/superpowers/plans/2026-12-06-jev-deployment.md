@@ -38,6 +38,7 @@ Things the spec implies but no single task's test exercises — each is pinned t
 
 **Interfaces:**
 - Produces: `QUOTA_HEADROOM_OK` (yes/no for `1Gi` request / `2Gi` limit / `2` CPU request / `4` CPU limit in `apps`), `NODE_THREADS` (logical CPU count of the single node).
+- **Result (2026-12-06, operator-measured):** `QUOTA_HEADROOM_OK` = yes — no ResourceQuota exists in `apps` at all. `NODE_THREADS` = 12 (node at 12% CPU / 9% memory). Separately, operator review amended D8/D10 on traffic grounds: `--threads 2`, CPU `500m` request / `2` limit, memory unchanged. Task 4 uses the amended numbers.
 
 - [ ] **Step 1: Ask the cluster.** titan's API was unreachable from this laptop on 2026-12-06 (LAN address timed out), so this task may need the operator's terminal or a working kubecontext. Hand the operator this checklist — they drive:
 
@@ -384,8 +385,9 @@ metadata:
 spec:
   replicas: 1
   # Recreate: a RollingUpdate would briefly run two pods, each loading the ~700 MB model
-  # and each claiming --threads workers, doubling RAM and CPU against the apps quota for
+  # and each claiming --threads workers, doubling RAM and CPU on a single-node cluster for
   # no benefit — there is no volume to fight over, and one replica is the whole design.
+  # (No ResourceQuota exists in apps — measured 2026-12-06 — so this is node pressure, not quota.)
   strategy:
     type: Recreate
   selector:
@@ -412,9 +414,10 @@ spec:
           image: ghcr.io/javierarrieta/k8s-titan/jev@<DIGEST-FROM-TASK-3>
           # --host 0.0.0.0, NOT the 127.0.0.1 default: a localhost bind is unreachable
           # through the Service and reads like a network fault (Review Focus 1).
-          # --threads 4, NOT the all-logical-CPUs default: single-node cluster, CPU is
-          # shared with everything else (spec D8; capped by Task 1's node measurement).
-          args: ["serve", "--host", "0.0.0.0", "--port", "8017", "--threads", "4", "--model-dir", "/opt/jev/model"]
+          # --threads 2, NOT the all-logical-CPUs default: single-node cluster, CPU is
+          # shared with everything else, and traffic is ~1 request every few minutes
+          # (spec D8 as amended 2026-12-06; matches the CPU limit below — Review Focus 5).
+          args: ["serve", "--host", "0.0.0.0", "--port", "8017", "--threads", "2", "--model-dir", "/opt/jev/model"]
           env:
             - name: JEV_API_KEY
               valueFrom:
@@ -437,11 +440,11 @@ spec:
             initialDelaySeconds: 60
             periodSeconds: 30
             failureThreshold: 5
-          # Spec D10, subject to Task 1's quota measurement — the numbers below are the
-          # spec's, adjusted here if Task 1 trimmed them.
+          # Spec D10 as amended 2026-12-06: no ResourceQuota exists in apps (measured),
+          # and the CPU pair is sized for ~1 request every few minutes, not for throughput.
           resources:
-            requests: {memory: 1Gi, cpu: "2"}
-            limits: {memory: 2Gi, cpu: "4"}
+            requests: {memory: 1Gi, cpu: 500m}
+            limits: {memory: 2Gi, cpu: "2"}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
