@@ -57,11 +57,16 @@ New:
   (`jev.titan.arrieta.eu`, `secretName: titan-tls`, pinned `router.entrypoints: websecure`),
   namespace `apps`. The Ingress carries **no** `router.middlewares` annotation (D3) — a comment in
   the file says why, because "no middleware" on an apex host reads like an oversight without one.
-- `apply/50-apps/jev/Containerfile` — the image recipe: base image + jev release binary (linux-x64,
-  pinned by release tag and checksum) + the OpenVINO `model/` dir pulled from HF `feder-cr/jev` at
-  a pinned revision. The base image choice is constrained by the binary's linkage — §7.
-- `.github/workflows/jev-image.yml` — build + push + cleanup (D7). `workflow_dispatch` plus
-  changes under `apply/50-apps/jev/`; `packages: write` for the job, nothing else.
+- `apply/50-apps/jev/Containerfile` — the image recipe: base image + jev release binary (linux-x64)
+  + the OpenVINO `model/` dir, **both from the same pinned release assets**, verified against the
+  release's own `SHA256SUMS.txt`. (Refinement recorded in plan Task 3 Step 1: the model comes from
+  the release, not from HF directly, because the release publishes checksums — one tag then pins
+  binary and model together.) The base image choice is constrained by the binary's linkage — §7.
+- `.github/workflows/jev-image.yml` — build + push + cleanup (D7). `workflow_dispatch` plus pushes
+  to `main` touching only `apply/50-apps/jev/Containerfile` or the workflow file itself —
+  deliberately not the whole `apply/50-apps/jev/` directory, so a pin-move PR that edits only
+  `jev.yaml` does not trigger a rebuild of a digest the registry already holds; `packages: write`
+  for the job, nothing else.
 - `apply/10-secrets/jev-secrets.yaml` — sops-encrypted, one `stringData` key (D11).
 
 Edited:

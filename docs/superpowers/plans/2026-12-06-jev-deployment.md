@@ -176,6 +176,19 @@ git commit -m "feat(secrets): jev API key, sops-encrypted, one stringData key (#
 
 ### Task 3: Image recipe and build workflow (spec D4, D5, D6, D7)
 
+> **Amended after PR #361 review (pre-merge):** the Step 2–3 embedded blocks below are the
+> final committed content, and five fixes went in after the first drafts: (1) the downloads
+> keep their release asset names — `SHA256SUMS.txt` lists asset names, so renamed downloads
+> (`jev.tar.gz` / `model.zip`) would have failed `sha256sum -c` on every build, confirmed
+> against the live sums file 2026-12-06; (2) both greps must find their line — a release
+> that drops or renames either asset fails the build instead of verifying half of it;
+> (3) the workflow derives its tag from `ARG JEV_VERSION` instead of hardcoding `jevos-v5`,
+> so the tag cannot drift from the recipe; (4) cleanup paginates both listings and
+> snapshots the version list before deleting, so >100 versions are covered and
+> offset-shift cannot skip entries; (5) the concurrency group is workflow-wide, not
+> per-ref, so a branch dispatch and a main build cannot run at once and delete each
+> other's just-built digest.
+
 **Files:**
 - Create: `apply/50-apps/jev/Containerfile`
 - Create: `.github/workflows/jev-image.yml`
@@ -194,6 +207,17 @@ git commit -m "feat(secrets): jev API key, sops-encrypted, one stringData key (#
 # Pinned inputs (spec §7, chosen 2026-12-06): upstream release jevos-v5, both assets
 # verified against the release's own SHA256SUMS.txt.
 #
+# BUMPING THE VERSION means editing ARG JEV_VERSION here - the workflow derives its
+# tag from this ARG, so the tag cannot drift. The model asset name follows
+# ${JEV_VERSION}-openvino-int8.zip; if an upstream release breaks that convention the
+# curl or the grep fails loudly, never silently.
+#
+# The downloads keep their RELEASE names (curl -O): SHA256SUMS.txt lists the asset
+# names (`<hash> *<name>`, verified against the live release 2026-12-06), so
+# `sha256sum -c` only passes when the on-disk name matches what the sums file names.
+# The first draft renamed them to jev.tar.gz / model.zip, which would have failed the
+# checksum step on every build.
+#
 # debian-slim, NOT alpine: OpenVINO-built binaries need glibc (spec §7). The first
 # build verifies this with ldd rather than trusting it - see the workflow's probe step.
 FROM debian:bookworm-slim AS fetch
@@ -202,16 +226,16 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends curl ca-certificates unzip \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
-RUN curl -fsSL -o jev.tar.gz \
-      "https://github.com/feder-cr/jev/releases/download/${JEV_VERSION}/jev-linux-x64.tar.gz" \
- && curl -fsSL -o model.zip \
-      "https://github.com/feder-cr/jev/releases/download/${JEV_VERSION}/jevos-v5-openvino-int8.zip" \
- && curl -fsSL -o SHA256SUMS.txt \
-      "https://github.com/feder-cr/jev/releases/download/${JEV_VERSION}/SHA256SUMS.txt" \
- && grep -E '(jev-linux-x64\.tar\.gz|jevos-v5-openvino-int8\.zip)' SHA256SUMS.txt | sha256sum -c - \
- && tar -xzf jev.tar.gz \
- && unzip -q model.zip -d unzipped \
- && rm jev.tar.gz model.zip
+RUN MODEL_ASSET="${JEV_VERSION}-openvino-int8.zip" \
+ && curl -fsSL -O "https://github.com/feder-cr/jev/releases/download/${JEV_VERSION}/jev-linux-x64.tar.gz" \
+ && curl -fsSL -O "https://github.com/feder-cr/jev/releases/download/${JEV_VERSION}/${MODEL_ASSET}" \
+ && curl -fsSL -O "https://github.com/feder-cr/jev/releases/download/${JEV_VERSION}/SHA256SUMS.txt" \
+ && { grep -F 'jev-linux-x64.tar.gz' SHA256SUMS.txt && grep -F "$MODEL_ASSET" SHA256SUMS.txt; } > selected.txt \
+ && sha256sum -c selected.txt \
+ && rm selected.txt \
+ && tar -xzf jev-linux-x64.tar.gz \
+ && unzip -q "$MODEL_ASSET" -d unzipped \
+ && rm jev-linux-x64.tar.gz "$MODEL_ASSET"
 
 FROM debian:bookworm-slim
 RUN apt-get update \
@@ -237,6 +261,10 @@ name: jev image
 # Builds ghcr.io/javierarrieta/k8s-titan/jev from apply/50-apps/jev/Containerfile and
 # prunes unpinned versions (spec 2026-12-06-jev-design.md D7). Manual dispatch is the
 # primary trigger: the first run has to happen before any manifest can pin a digest.
+#
+# The push filter names the Containerfile and this file only, NOT the whole
+# apply/50-apps/jev/ directory: a pin-move PR that edits just jev.yaml must not
+# trigger a rebuild — the digest it pins already exists in the registry.
 on:
   workflow_dispatch:
   push:
@@ -249,8 +277,12 @@ permissions:
   contents: read
   packages: write
 
+# ONE group for all refs, not per-ref: a feature-branch dispatch and a push-to-main
+# build would otherwise run concurrently, both push the same tag, and one run's
+# cleanup could delete the digest the other run just built — which the next PR is
+# about to pin. Builds are rare; serialization costs nothing.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}
   cancel-in-progress: false
 
 jobs:
@@ -261,6 +293,15 @@ jobs:
       digest: ${{ steps.build.outputs.digest }}
     steps:
       - uses: actions/checkout@v4
+      - id: meta
+        name: Derive the tag from the Containerfile
+        # The tag is single-sourced from ARG JEV_VERSION so a version bump cannot
+        # leave the tag naming the wrong build; a missing ARG fails here, loudly.
+        run: |
+          set -euo pipefail
+          TAG=$(grep -oE '^ARG JEV_VERSION=.+$' apply/50-apps/jev/Containerfile | cut -d= -f2)
+          [ -n "$TAG" ] || { echo "FAIL: no ARG JEV_VERSION in apply/50-apps/jev/Containerfile"; exit 1; }
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -273,9 +314,20 @@ jobs:
           context: apply/50-apps/jev
           file: apply/50-apps/jev/Containerfile
           push: true
-          tags: ghcr.io/javierarrieta/k8s-titan/jev:jevos-v5
-      - name: Record the digest
-        run: echo "digest=${{ steps.build.outputs.digest }}"
+          tags: ghcr.io/javierarrieta/k8s-titan/jev:${{ steps.meta.outputs.tag }}
+      - name: Record the digest in the run summary
+        # steps.build.outputs.digest is what the pin-move PR consumes; this puts the
+        # same digest where a human sees it without opening job logs.
+        run: |
+          {
+            echo "### jev image built"
+            echo ""
+            echo 'Pin this digest in `apply/50-apps/jev/jev.yaml`:'
+            echo ""
+            echo '```'
+            echo "${{ steps.build.outputs.digest }}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   # THE KEEP-SET IS READ FROM THE TREE, NOT A COUNTER (spec D7). The manifests pin the
   # image BY DIGEST, so naive "keep last N" retention can delete the exact version the
@@ -301,26 +353,35 @@ jobs:
           KEEP=$( { git show "origin/main:apply/50-apps/jev/jev.yaml" 2>/dev/null || true; \
                     cat apply/50-apps/jev/jev.yaml 2>/dev/null || true; } \
                   | grep -oE 'sha256:[0-9a-f]{64}' | sort -u )
-          KEEP="$KEEP
-$JUST_BUILT"
+          # printf on one line: a literal continuation line inside a run: | block would
+          # start at column 0 and end the block scalar (this is how the first draft broke).
+          KEEP="$(printf '%s\n%s' "$KEEP" "$JUST_BUILT")"
           echo "keep-set:"; echo "$KEEP"
           # The namespace is a USER account (ghcr.io/javierarrieta/...), not an org: the
           # listing endpoint is users/<owner>/packages, not repos/.../packages and not
           # orgs/.... OWNER is derived, never hardcoded, so a repo rename cannot strand it.
           OWNER=${{ github.repository_owner }}
-          PKG=$(gh api "users/${OWNER}/packages?package_type=container" \
-                  --jq '.[] | select(.name=="k8s-titan/jev") | .id' | head -1)
+          # --paginate: the account may hold more container packages than one page holds.
+          # first(...) // empty, NOT `| head -1`: head exits after the first line, gh
+          # gets SIGPIPE writing the rest, and pipefail turns that into a step failure
+          # on a package that exists.
+          PKG=$(gh api --paginate "users/${OWNER}/packages?package_type=container" \
+                  --jq 'first(.[] | select(.name=="k8s-titan/jev") | .id) // empty')
           [ -n "$PKG" ] || { echo "FAIL: package k8s-titan/jev not found - check the image name"; exit 1; }
-          gh api "users/${OWNER}/packages/container/${PKG}/versions?per_page=100" \
+          # Snapshot the versions BEFORE deleting any: gh pagination is offset-based, so
+          # deleting while listing shifts the pages and can skip versions. per_page=100
+          # plus --paginate covers the whole set, not just the first page.
+          gh api --paginate "users/${OWNER}/packages/container/${PKG}/versions?per_page=100" \
             --jq '.[] | [.id, .package_version, (.container_metadata?.config.digest // .name)] | @tsv' \
-          | while IFS=$'\t' read -r VID VERSION DIGEST; do
+            > jev-versions.tsv
+          while IFS=$'\t' read -r VID VERSION DIGEST; do
               if echo "$KEEP" | grep -qF "$DIGEST"; then
                 echo "keep  version $VERSION ($DIGEST)"
               else
                 echo "delete version $VERSION ($DIGEST)"
                 gh api -X DELETE "users/${OWNER}/packages/container/${PKG}/versions/$VID"
               fi
-            done
+            done < jev-versions.tsv
 ```
 
 Three things are verified on first run, not assumed (Review Focus 4): the `users/<owner>/packages` endpoint shape for a user-namespace image, the digest field name in the version metadata, and whether `GITHUB_TOKEN` carries enough `packages:` scope to DELETE. If any is wrong the build still succeeds and only this job fails — read its log first when storage looks unreclaimed.
