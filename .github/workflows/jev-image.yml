@@ -1,0 +1,126 @@
+name: jev image
+
+# Builds ghcr.io/javierarrieta/k8s-titan/jev from apply/50-apps/jev/Containerfile and
+# prunes unpinned versions (spec 2026-12-06-jev-design.md D7). Manual dispatch is the
+# primary trigger: the first run has to happen before any manifest can pin a digest.
+#
+# The push filter names the Containerfile and this file only, NOT the whole
+# apply/50-apps/jev/ directory: a pin-move PR that edits just jev.yaml must not
+# trigger a rebuild — the digest it pins already exists in the registry.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'apply/50-apps/jev/Containerfile'
+      - '.github/workflows/jev-image.yml'
+
+permissions:
+  contents: read
+  packages: write
+
+# ONE group for all refs, not per-ref: a feature-branch dispatch and a push-to-main
+# build would otherwise run concurrently, both push the same tag, and one run's
+# cleanup could delete the digest the other run just built — which the next PR is
+# about to pin. Builds are rare; serialization costs nothing.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and push
+    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        name: Derive the tag from the Containerfile
+        # The tag is single-sourced from ARG JEV_VERSION so a version bump cannot
+        # leave the tag naming the wrong build; a missing ARG fails here, loudly.
+        run: |
+          set -euo pipefail
+          TAG=$(grep -oE '^ARG JEV_VERSION=.+$' apply/50-apps/jev/Containerfile | cut -d= -f2)
+          [ -n "$TAG" ] || { echo "FAIL: no ARG JEV_VERSION in apply/50-apps/jev/Containerfile"; exit 1; }
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: apply/50-apps/jev
+          file: apply/50-apps/jev/Containerfile
+          push: true
+          tags: ghcr.io/javierarrieta/k8s-titan/jev:${{ steps.meta.outputs.tag }}
+      - name: Record the digest in the run summary
+        # steps.build.outputs.digest is what the pin-move PR consumes; this puts the
+        # same digest where a human sees it without opening job logs.
+        run: |
+          {
+            echo "### jev image built"
+            echo ""
+            echo 'Pin this digest in `apply/50-apps/jev/jev.yaml`:'
+            echo ""
+            echo '```'
+            echo "${{ steps.build.outputs.digest }}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # THE KEEP-SET IS READ FROM THE TREE, NOT A COUNTER (spec D7). The manifests pin the
+  # image BY DIGEST, so naive "keep last N" retention can delete the exact version the
+  # tree runs and a restore from git then pulls a digest that no longer exists. Do not
+  # "simplify" this job into a count.
+  cleanup:
+    name: Prune unpinned versions
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Compute keep-set and delete the rest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          JUST_BUILT: ${{ needs.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          # Digests the tree names: at the triggering commit, and at origin/main. They
+          # differ exactly when this run is part of a pin-move PR, and both must survive.
+          # origin/main is the cached ref - the checkout has it; no fetch needed.
+          KEEP=$( { git show "origin/main:apply/50-apps/jev/jev.yaml" 2>/dev/null || true; \
+                    cat apply/50-apps/jev/jev.yaml 2>/dev/null || true; } \
+                  | grep -oE 'sha256:[0-9a-f]{64}' | sort -u )
+          # printf on one line: a literal continuation line inside a run: | block would
+          # start at column 0 and end the block scalar (this is how the first draft broke).
+          KEEP="$(printf '%s\n%s' "$KEEP" "$JUST_BUILT")"
+          echo "keep-set:"; echo "$KEEP"
+          # The namespace is a USER account (ghcr.io/javierarrieta/...), not an org: the
+          # listing endpoint is users/<owner>/packages, not repos/.../packages and not
+          # orgs/.... OWNER is derived, never hardcoded, so a repo rename cannot strand it.
+          OWNER=${{ github.repository_owner }}
+          # --paginate: the account may hold more container packages than one page holds.
+          # first(...) // empty, NOT `| head -1`: head exits after the first line, gh
+          # gets SIGPIPE writing the rest, and pipefail turns that into a step failure
+          # on a package that exists.
+          PKG=$(gh api --paginate "users/${OWNER}/packages?package_type=container" \
+                  --jq 'first(.[] | select(.name=="k8s-titan/jev") | .id) // empty')
+          [ -n "$PKG" ] || { echo "FAIL: package k8s-titan/jev not found - check the image name"; exit 1; }
+          # Snapshot the versions BEFORE deleting any: gh pagination is offset-based, so
+          # deleting while listing shifts the pages and can skip versions. per_page=100
+          # plus --paginate covers the whole set, not just the first page.
+          gh api --paginate "users/${OWNER}/packages/container/${PKG}/versions?per_page=100" \
+            --jq '.[] | [.id, .package_version, (.container_metadata?.config.digest // .name)] | @tsv' \
+            > jev-versions.tsv
+          while IFS=$'\t' read -r VID VERSION DIGEST; do
+              if echo "$KEEP" | grep -qF "$DIGEST"; then
+                echo "keep  version $VERSION ($DIGEST)"
+              else
+                echo "delete version $VERSION ($DIGEST)"
+                gh api -X DELETE "users/${OWNER}/packages/container/${PKG}/versions/$VID"
+              fi
+            done < jev-versions.tsv

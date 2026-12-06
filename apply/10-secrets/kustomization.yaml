@@ -194,3 +194,6 @@ resources:
   - vikunja-secrets.yaml
   - vikunja-db-credentials.yaml
   - authentik-vikunja-blueprint.yaml
+  # jev's bearer API key, consumed by the jev Deployment in namespace apps via secretKeyRef
+  # (apply/50-apps/jev/jev.yaml). Unlisted here it would build green and never be applied.
+  - jev-secrets.yaml

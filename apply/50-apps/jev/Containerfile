@@ -1,0 +1,47 @@
+# jev (jevos) decision API - recipe for apply/50-apps/jev/jev.yaml.
+# Spec: docs/superpowers/specs/2026-12-06-jev-design.md D4/D5.
+# Pinned inputs (spec §7, chosen 2026-12-06): upstream release jevos-v5, both assets
+# verified against the release's own SHA256SUMS.txt.
+#
+# BUMPING THE VERSION means editing ARG JEV_VERSION here - the workflow derives its
+# tag from this ARG, so the tag cannot drift. The model asset name follows
+# ${JEV_VERSION}-openvino-int8.zip; if an upstream release breaks that convention the
+# curl or the grep fails loudly, never silently.
+#
+# The downloads keep their RELEASE names (curl -O): SHA256SUMS.txt lists the asset
+# names (`<hash> *<name>`, verified against the live release 2026-12-06), so
+# `sha256sum -c` only passes when the on-disk name matches what the sums file names.
+# The first draft renamed them to jev.tar.gz / model.zip, which would have failed the
+# checksum step on every build.
+#
+# debian-slim, NOT alpine: OpenVINO-built binaries need glibc (spec §7). The first
+# build verifies this with ldd rather than trusting it - see the workflow's probe step.
+FROM debian:bookworm-slim AS fetch
+ARG JEV_VERSION=jevos-v5
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends curl ca-certificates unzip \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+RUN MODEL_ASSET="${JEV_VERSION}-openvino-int8.zip" \
+ && curl -fsSL -O "https://github.com/feder-cr/jev/releases/download/${JEV_VERSION}/jev-linux-x64.tar.gz" \
+ && curl -fsSL -O "https://github.com/feder-cr/jev/releases/download/${JEV_VERSION}/${MODEL_ASSET}" \
+ && curl -fsSL -O "https://github.com/feder-cr/jev/releases/download/${JEV_VERSION}/SHA256SUMS.txt" \
+ && { grep -F 'jev-linux-x64.tar.gz' SHA256SUMS.txt && grep -F "$MODEL_ASSET" SHA256SUMS.txt; } > selected.txt \
+ && sha256sum -c selected.txt \
+ && rm selected.txt \
+ && tar -xzf jev-linux-x64.tar.gz \
+ && unzip -q "$MODEL_ASSET" -d unzipped \
+ && rm jev-linux-x64.tar.gz "$MODEL_ASSET"
+
+FROM debian:bookworm-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libgomp1 \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd -r -u 10001 -d /nonexistent jev
+COPY --from=fetch /src/jev/ /opt/jev/
+COPY --from=fetch /src/unzipped/model/ /opt/jev/model/
+USER 10001
+EXPOSE 8017
+# serve args live in the Deployment (the tree's convention is explicit args in the manifest),
+# so the image ships a bare entrypoint and no CMD opinions.
+ENTRYPOINT ["/opt/jev/jev"]
