@@ -177,7 +177,7 @@ git commit -m "feat(secrets): jev API key, sops-encrypted, one stringData key (#
 ### Task 3: Image recipe and build workflow (spec D4, D5, D6, D7)
 
 > **Amended after PR #361 review (pre-merge):** the Step 2–3 embedded blocks below are the
-> final committed content, and eight fixes went in after the first drafts: (1) the downloads
+> final committed content, and nine fixes went in after the first drafts: (1) the downloads
 > keep their release asset names — `SHA256SUMS.txt` lists asset names, so renamed downloads
 > (`jev.tar.gz` / `model.zip`) would have failed `sha256sum -c` on every build, confirmed
 > against the live sums file 2026-12-06; (2) both greps must find their line — a release
@@ -206,7 +206,15 @@ git commit -m "feat(secrets): jev API key, sops-encrypted, one stringData key (#
 > correct — HTTP 200 with `x-oauth-scopes: delete:packages, read:packages` on every
 > listing call — and round 5 (run 47689086268) isolated fix (8): the unencoded name
 > gets a bare "Not Found" (route mismatch), the encoded name gets 200 with the
-> versions.
+> versions. Then fix (9), after run 47697956715 came back green but kept all 15
+> versions and deleted nothing: the round 6 probe (run 47699169643) dumped the real
+> version payload — there is no `package_version` key, `.name` **is** the manifest
+> digest, and the tags live at `.metadata.container.tags`. A tab is IFS-whitespace,
+> so the always-empty `.package_version` field collapsed the row's empty middle field
+> into one delimiter, shifted the digest into the version column and left the digest
+> column empty — and `grep -qF ""` matches every line. The TSV is now id, `.name`,
+> tags: two always-present fields that cannot collapse — and the loop refuses an
+> empty digest loudly instead of guessing.
 
 **Files:**
 - Create: `apply/50-apps/jev/Containerfile`
@@ -418,20 +426,31 @@ jobs:
           # Snapshot the versions BEFORE deleting any: gh pagination is offset-based, so
           # deleting while listing shifts the pages and can skip versions. per_page=100
           # plus --paginate covers the whole set, not just the first page.
+          # The TSV is id, NAME (the manifest digest), tags - read off the real payload
+          # (probe round 6, run 47699169643): the version object carries NO
+          # package_version key, .name IS the required manifest-digest field, and tags
+          # live at .metadata.container.tags. The previous jq emitted .package_version
+          # (always null -> empty middle field) plus the digest in field three, and a
+          # tab is IFS-whitespace: runs of tabs collapse to one delimiter, so the empty
+          # middle field shifted the digest into VERSION and left DIGEST empty - and
+          # grep -qF "" matches every line, a silent keep-everything no-op (run
+          # 47697956715: 15 versions kept, 0 deleted, job green). Two always-present
+          # fields cannot collapse, and the loop refuses an empty digest loudly instead.
           gh api --paginate "users/${OWNER}/packages/container/${PKG_NAME_ENC}/versions?per_page=100" \
-            --jq '.[] | [.id, .package_version, (.container_metadata?.config.digest // .name)] | @tsv' \
+            --jq '.[] | [.id, .name, ((.metadata.container.tags // []) | join(","))] | @tsv' \
             > jev-versions.tsv
-          while IFS=$'\t' read -r VID VERSION DIGEST; do
+          while IFS=$'\t' read -r VID DIGEST TAGS; do
+              [ -n "$DIGEST" ] || { echo "FAIL: version $VID has no digest in .name - the payload shape changed again"; exit 1; }
               if echo "$KEEP" | grep -qF "$DIGEST"; then
-                echo "keep  version $VERSION ($DIGEST)"
+                echo "keep  version $DIGEST [tags: ${TAGS:-none}]"
               else
-                echo "delete version $VERSION ($DIGEST)"
+                echo "delete version $DIGEST [tags: ${TAGS:-none}]"
                 gh api -X DELETE "users/${OWNER}/packages/container/${PKG_NAME_ENC}/versions/$VID"
               fi
             done < jev-versions.tsv
 ```
 
-Two of the three first-run questions (Review Focus 4) are now answered by measurement, not assumption (2026-12-06, probe runs 47685638902, 47685814394, 47685958131): the `users/<owner>/packages` endpoint shape is right for a user-namespace image **but only for a classic PAT** — `GITHUB_TOKEN` gets HTTP 400 there, 404 on the repo-linked listing, and cannot DELETE at all because ghcr.io's registry API refuses manifest deletion with 405 UNSUPPORTED. That is amendment (7): repo secret `GHCR_TOKEN`. Still unverified until the first successful cleanup run is the digest field name in the version metadata (`container_metadata.config.digest` is the documented name and the fallback in the TSV is `.name`); if it is wrong the build still succeeds and only this job's keep/delete decisions degrade — read its log first when storage looks unreclaimed.
+Two of the three first-run questions (Review Focus 4) are now answered by measurement, not assumption (2026-12-06, probe runs 47685638902, 47685814394, 47685958131): the `users/<owner>/packages` endpoint shape is right for a user-namespace image **but only for a classic PAT** — `GITHUB_TOKEN` gets HTTP 400 there, 404 on the repo-linked listing, and cannot DELETE at all because ghcr.io's registry API refuses manifest deletion with 405 UNSUPPORTED. That is amendment (7): repo secret `GHCR_TOKEN`. The third question — the digest field name in the version metadata — was answered by the round 6 probe (run 47699169643) and is fix (9): the payload has no `package_version` key, `.name` **is** the manifest digest (the REST schema marks it required, and the documented `container_metadata.config.digest` never existed here), and the tags live at `.metadata.container.tags`. The TSV now carries id, `.name`, tags — and the loop fails loudly on an empty digest, so a future payload-shape change cannot silently degrade back into keep-everything.
 
 - [ ] **Step 4: Commit.**
 
