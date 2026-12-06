@@ -22,56 +22,67 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - name: Probe with GITHUB_TOKEN
+      - name: Probe round 2 with GITHUB_TOKEN
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # NOT set -e: the whole point is to see every failure, in order.
+          # Round 1 (run 47685638902) proved all three USER listing endpoints
+          # 400 with GITHUB_TOKEN. Round 2 asks the remaining question: does the
+          # REPO-LINKED listing work, and if it yields the package id, do the
+          # versions listing and DELETE work?
           set -uo pipefail
           tok() {
             curl -s -o "$2" -w '%{http_code}' \
               -H "Authorization: Bearer $GH_TOKEN" \
               -H "Accept: application/vnd.github+json" \
-              -H "X-GitHub-Api-Version: 2022-11-28" \
               "https://api.github.com/$1"
           }
           show() { echo "--- HTTP $1"; head -c 500 "$2"; echo; }
 
-          echo "### A: users/<owner>/packages?package_type=container"
-          show "$(tok "users/javierarrieta/packages?package_type=container" /tmp/a.json)" /tmp/a.json
-          echo "### B: user/packages?package_type=container"
-          show "$(tok "user/packages?package_type=container" /tmp/b.json)" /tmp/b.json
-          echo "### C: user/packages?package_type=container&visibility=private"
-          show "$(tok "user/packages?package_type=container&visibility=private" /tmp/c.json)" /tmp/c.json
+          echo "### P1: repos/<owner>/<repo>/packages?package_type=container"
+          show "$(tok "repos/javierarrieta/k8s-titan/packages?package_type=container" /tmp/p1.json)" /tmp/p1.json
 
-          # Find the package id in whichever listing returned usable JSON.
           PKG=""
-          for f in /tmp/a.json /tmp/b.json /tmp/c.json; do
-            id=$(jq -r 'if type=="array" then (.[] | select(.name=="k8s-titan/jev") | .id) | tostring else empty end' "$f" 2>/dev/null | head -1) || true
-            if [ -n "$id" ]; then PKG="$id"; echo "### package id $id from $f"; echo "--- full record:"; jq '.[] | select(.name=="k8s-titan/jev")' "$f" | head -c 1500; echo; break; fi
-          done
+          id=$(jq -r 'if type=="array" then (.[] | select(.name=="k8s-titan/jev") | .id) | tostring else empty end' /tmp/p1.json 2>/dev/null | head -1) || true
+          if [ -n "$id" ]; then
+            PKG="$id"
+            echo "### package id $id"
+            jq '.[] | select(.name=="k8s-titan/jev") | {id, name, package_type, owner: .owner.login}' /tmp/p1.json | head -c 800; echo
+          else
+            echo "### P1 gave no package id"
+          fi
+
+          echo "### P2: ghcr.io tags/list with GITHUB_TOKEN as basic auth"
+          RT=$(curl -s -u "x-access-token:$GH_TOKEN" "https://ghcr.io/token?scope=repository:javierarrieta/k8s-titan/jev:pull" | jq -r '.token // empty')
+          if [ -n "$RT" ]; then
+            echo "registry token acquired (len ${#RT})"
+            code=$(curl -s -o /tmp/p2.json -w '%{http_code}' -H "Authorization: Bearer $RT" "https://ghcr.io/v2/javierarrieta/k8s-titan/jev/tags/list")
+            echo "tags/list -> HTTP $code"; head -c 400 /tmp/p2.json; echo
+          else
+            echo "no registry token from ghcr.io/token"
+          fi
 
           if [ -z "$PKG" ]; then
-            echo "### no listing returned the jev package - D and E skipped"
+            echo "### no package id - versions listing and DELETE skipped"
             exit 0
           fi
 
-          echo "### D: users/<owner>/packages/container/$PKG/versions?per_page=100"
-          show "$(tok "users/javierarrieta/packages/container/$PKG/versions?per_page=100" /tmp/d.json)" /tmp/d.json
+          echo "### P3: users/<owner>/packages/container/$PKG/versions?per_page=100"
+          show "$(tok "users/javierarrieta/packages/container/$PKG/versions?per_page=100" /tmp/p3.json)" /tmp/p3.json
           echo "--- versions (id, version, config digest, name):"
-          jq -r 'if type=="array" then .[] | [(.id|tostring), .package_version, (.container_metadata?.config.digest // "NO-DIGEST-FIELD"), (.name // "-")] | @tsv else empty end' /tmp/d.json 2>/dev/null || echo "(d.json is not a usable array)"
+          jq -r 'if type=="array" then .[] | [(.id|tostring), .package_version, (.container_metadata?.config.digest // "NO-DIGEST-FIELD"), (.name // "-")] | @tsv else empty end' /tmp/p3.json 2>/dev/null || echo "(p3.json is not a usable array)"
 
-          echo "### E: DELETE the superseded version sha256:b093cab..."
-          VID=$(jq -r 'if type=="array" then (.[] | select((.container_metadata?.config.digest // "") | startswith("sha256:b093cab")) | .id) | tostring else empty end' /tmp/d.json 2>/dev/null | head -1) || true
+          echo "### P4: DELETE the superseded version sha256:b093cab..."
+          VID=$(jq -r 'if type=="array" then (.[] | select((.container_metadata?.config.digest // "") | startswith("sha256:b093cab")) | .id) | tostring else empty end' /tmp/p3.json 2>/dev/null | head -1) || true
           if [ -z "$VID" ]; then
             echo "no version with digest b093cab in the listing - cannot test DELETE"
             exit 0
           fi
-          code=$(curl -s -o /tmp/e.json -w '%{http_code}' -X DELETE \
+          code=$(curl -s -o /tmp/p4.json -w '%{http_code}' -X DELETE \
             -H "Authorization: Bearer $GH_TOKEN" \
-            -H "Accept: application/vnd.github+json" \
             "https://api.github.com/users/javierarrieta/packages/container/$PKG/versions/$VID")
           echo "DELETE version $VID -> HTTP $code"
-          head -c 300 /tmp/e.json; echo
-          echo "### F: re-list to confirm the deletion"
-          show "$(tok "users/javierarrieta/packages/container/$PKG/versions?per_page=100" /tmp/f.json)" /tmp/f.json
+          head -c 300 /tmp/p4.json; echo
+          echo "### P5: re-list to confirm the deletion"
+          show "$(tok "users/javierarrieta/packages/container/$PKG/versions?per_page=100" /tmp/p5.json)" /tmp/p5.json
