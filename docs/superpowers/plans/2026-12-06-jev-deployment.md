@@ -177,7 +177,7 @@ git commit -m "feat(secrets): jev API key, sops-encrypted, one stringData key (#
 ### Task 3: Image recipe and build workflow (spec D4, D5, D6, D7)
 
 > **Amended after PR #361 review (pre-merge):** the Step 2–3 embedded blocks below are the
-> final committed content, and five fixes went in after the first drafts: (1) the downloads
+> final committed content, and six fixes went in after the first drafts: (1) the downloads
 > keep their release asset names — `SHA256SUMS.txt` lists asset names, so renamed downloads
 > (`jev.tar.gz` / `model.zip`) would have failed `sha256sum -c` on every build, confirmed
 > against the live sums file 2026-12-06; (2) both greps must find their line — a release
@@ -187,7 +187,9 @@ git commit -m "feat(secrets): jev API key, sops-encrypted, one stringData key (#
 > snapshots the version list before deleting, so >100 versions are covered and
 > offset-shift cannot skip entries; (5) the concurrency group is workflow-wide, not
 > per-ref, so a branch dispatch and a main build cannot run at once and delete each
-> other's just-built digest.
+> other's just-built digest; (6) the keep-set pipeline tolerates `jev.yaml` not existing
+> yet — `grep` exits 1 on no match, and under `pipefail` that killed the cleanup step on
+> the first run against main (run 47683774966) before jev.yaml's PR had landed.
 
 **Files:**
 - Create: `apply/50-apps/jev/Containerfile`
@@ -350,9 +352,14 @@ jobs:
           # Digests the tree names: at the triggering commit, and at origin/main. They
           # differ exactly when this run is part of a pin-move PR, and both must survive.
           # origin/main is the cached ref - the checkout has it; no fetch needed.
+          # `|| true` guards the PIPELINE, not the reads: until the follow-up PR lands
+          # there is no jev.yaml anywhere, the reads print nothing, and grep exits 1 on no
+          # match — under pipefail that fails the assignment and kills the step before a
+          # single line prints (run 47683774966, first run on main, 2026-12-06). An empty
+          # keep-set is legitimate: the just-built digest is then the only thing to keep.
           KEEP=$( { git show "origin/main:apply/50-apps/jev/jev.yaml" 2>/dev/null || true; \
                     cat apply/50-apps/jev/jev.yaml 2>/dev/null || true; } \
-                  | grep -oE 'sha256:[0-9a-f]{64}' | sort -u )
+                  | grep -oE 'sha256:[0-9a-f]{64}' | sort -u || true )
           # printf on one line: a literal continuation line inside a run: | block would
           # start at column 0 and end the block scalar (this is how the first draft broke).
           KEEP="$(printf '%s\n%s' "$KEEP" "$JUST_BUILT")"
