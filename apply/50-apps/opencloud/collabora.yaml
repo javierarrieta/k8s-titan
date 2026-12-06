@@ -11,10 +11,20 @@
 # Pinned by digest rather than tag, for two reasons. One: the full tag is a four-part dotted version,
 # `make leak-check`'s IPv4 pattern matches it, and that gate has no exemption mechanism - widening
 # its allow-list to admit a version number is the softening AGENTS.md refuses. Two: a digest pins
-# harder than a mutable tag. The tag behind this digest is named where the image is used; refresh it
-# with
-#   curl -s https://hub.docker.com/v2/repositories/collabora/code/tags/<tag> \
-#     | jq '.images[]|select(.architecture=="amd64").digest'
+# harder than a mutable tag. The consequence of reason one is that the full tag cannot be written
+# anywhere in this tree: the digest is therefore the only authority on which build runs, and the
+# series plus the push date at the image line are a human-readable anchor, not an identifier.
+# WHAT THE PINNED DIGEST IS: the multi-arch manifest-list (index) digest, not a per-architecture
+# child. Refresh it with the registry recipe in docs/teslamate-runbook.md - the one that sends
+# Accept: application/vnd.docker.distribution.manifest.list.v2+json and reads the returned
+# docker-content-digest header - substituting this repository in the two places that recipe pins
+# to library/node: the token scope repository:collabora/code:pull and the path
+# /v2/collabora/code/manifests/<tag>. The hub tags API cannot reproduce this pin: its
+# .images[].digest values are the per-architecture children, and a child digest is the weaker form
+# because it fixes the platform. Before 2026-11-08 this line held a child digest. A refresh is not
+# finished until the series and push date at the image line are rewritten in the same commit as
+# the digest: they are one fact kept in two places, and a bump that moves only the digest leaves
+# the anchor naming the artifact it replaced.
 #
 # THE PROOF KEY IS NOT GENERATED HERE, AND THAT IS DELIBERATE.
 # Since collabora/code 26.x the image ships without a shell and without the `coolconfig` helper that
@@ -40,9 +50,11 @@ spec:
     spec:
       containers:
         - name: collabora
-          # the 26.04-series tag, pushed 2026-10-23; header explains why this is a digest and how
-          # to resolve it back to a tag. The full tag is deliberately not written here: a four-part
-          # dotted version is what leak-check's IPv4 pattern matches.
+          # 26.04.6 series, pushed 2026-11-07; the header says why this is a digest and how to
+          # resolve a tag to this digest form. The full tag is deliberately not written here: a
+          # four-part dotted version is what leak-check's IPv4 pattern matches, so the series names
+          # the line but cannot name the patch - the digest is what pins it. To confirm the build
+          # on a live pod, coolwsd's own log lines print its build path (coolwsd-<version>/wsd/...).
           image: collabora/code@sha256:95f29f1c0a1778999125f53f058d968fe0afb37c95e32ebfb9f3444140faebd2
           env:
             # coolwsd must not try to create its own certificate; traefik terminates.
