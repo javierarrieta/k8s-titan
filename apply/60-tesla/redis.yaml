@@ -38,7 +38,7 @@ spec:
           type: RuntimeDefault
       containers:
       - name: redis
-        image: library/redis:8.8.4-alpine@sha256:c027ae0f677dcf73d74038256f5b88c9ba7b11ccbfae97e96a9f091208d36125
+        image: library/redis:8.8.5-alpine@sha256:32fb980644407920ae4a8879ae4a92146b118f8efe9f512647f6700bfca01ca4
         args: ["redis-server", "--save", "", "--appendonly", "no"]
         ports:
         - containerPort: 6379
