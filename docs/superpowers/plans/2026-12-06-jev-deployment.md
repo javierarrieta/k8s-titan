@@ -177,7 +177,7 @@ git commit -m "feat(secrets): jev API key, sops-encrypted, one stringData key (#
 ### Task 3: Image recipe and build workflow (spec D4, D5, D6, D7)
 
 > **Amended after PR #361 review (pre-merge):** the Step 2–3 embedded blocks below are the
-> final committed content, and seven fixes went in after the first drafts: (1) the downloads
+> final committed content, and eight fixes went in after the first drafts: (1) the downloads
 > keep their release asset names — `SHA256SUMS.txt` lists asset names, so renamed downloads
 > (`jev.tar.gz` / `model.zip`) would have failed `sha256sum -c` on every build, confirmed
 > against the live sums file 2026-12-06; (2) both greps must find their line — a release
@@ -192,13 +192,21 @@ git commit -m "feat(secrets): jev API key, sops-encrypted, one stringData key (#
 > the first run against main (run 47683774966) before jev.yaml's PR had landed; and (7)
 > cleanup authenticates its `gh api` calls with a **classic** PAT in repo secret
 > `GHCR_TOKEN` (scopes `read:packages` + `delete:packages`), not `GITHUB_TOKEN`, and
-> fails loudly when the secret is unset. Measured 2026-12-06 by a throwaway probe
+> fails loudly when the secret is unset; and (8) the versions and delete calls address the
+> package by its URL-encoded **name** (`k8s-titan%2Fjev`), not its numeric id — the id in
+> the name slot is a valid route asking for a package literally named "17663797", which is
+> the 404 "Package not found." that killed runs 47687138937 and 47688554952 even with a
+> perfectly-scoped token. Measured 2026-12-06 by a throwaway probe
 > branch (runs 47685638902, 47685814394, 47685958131): `GITHUB_TOKEN` gets HTTP 400
 > on `users/<owner>/packages` and `user/packages` and 404 on the repo-linked listing,
 > while ghcr.io's registry API — which the token can read — answers manifest DELETE
 > with 405 UNSUPPORTED. Listing is the only route to version ids, so a PAT is
 > unavoidable; fine-grained PATs do not work because the packages REST API accepts
-> classic tokens only.
+> classic tokens only. Round 4 (run 47688427259) proved the classic PAT itself is
+> correct — HTTP 200 with `x-oauth-scopes: delete:packages, read:packages` on every
+> listing call — and round 5 (run 47689086268) isolated fix (8): the unencoded name
+> gets a bare "Not Found" (route mismatch), the encoded name gets 200 with the
+> versions.
 
 **Files:**
 - Create: `apply/50-apps/jev/Containerfile`
@@ -390,6 +398,7 @@ jobs:
           # listing endpoint is users/<owner>/packages, not repos/.../packages and not
           # orgs/.... OWNER is derived, never hardcoded, so a repo rename cannot strand it.
           OWNER=${{ github.repository_owner }}
+          PKG_NAME=k8s-titan/jev
           # --paginate: the account may hold more container packages than one page holds.
           # first(...) // empty, NOT `| head -1`: head exits after the first line, gh
           # gets SIGPIPE writing the rest, and pipefail turns that into a step failure
@@ -397,10 +406,19 @@ jobs:
           PKG=$(gh api --paginate "users/${OWNER}/packages?package_type=container" \
                   --jq 'first(.[] | select(.name=="k8s-titan/jev") | .id) // empty')
           [ -n "$PKG" ] || { echo "FAIL: package k8s-titan/jev not found - check the image name"; exit 1; }
+          # The versions and delete routes take the package NAME in the path, and the
+          # packages API requires its slash URL-encoded as %2F. Passing the numeric
+          # package id there asks for a package literally named "17663797": a valid
+          # route, no such package, and the 404 "Package not found." that killed runs
+          # 47687138937 and 47688554952. The unencoded name is a different failure -
+          # the route does not match and the API answers a bare "Not Found" (probe
+          # round 5: E1 unencoded 404, E2 encoded 200 with 12 versions). PKG stays as
+          # the existence check: it proves the token can see the package at all.
+          PKG_NAME_ENC="${PKG_NAME//\//%2F}"
           # Snapshot the versions BEFORE deleting any: gh pagination is offset-based, so
           # deleting while listing shifts the pages and can skip versions. per_page=100
           # plus --paginate covers the whole set, not just the first page.
-          gh api --paginate "users/${OWNER}/packages/container/${PKG}/versions?per_page=100" \
+          gh api --paginate "users/${OWNER}/packages/container/${PKG_NAME_ENC}/versions?per_page=100" \
             --jq '.[] | [.id, .package_version, (.container_metadata?.config.digest // .name)] | @tsv' \
             > jev-versions.tsv
           while IFS=$'\t' read -r VID VERSION DIGEST; do
@@ -408,7 +426,7 @@ jobs:
                 echo "keep  version $VERSION ($DIGEST)"
               else
                 echo "delete version $VERSION ($DIGEST)"
-                gh api -X DELETE "users/${OWNER}/packages/container/${PKG}/versions/$VID"
+                gh api -X DELETE "users/${OWNER}/packages/container/${PKG_NAME_ENC}/versions/$VID"
               fi
             done < jev-versions.tsv
 ```
