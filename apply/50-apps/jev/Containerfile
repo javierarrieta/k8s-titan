@@ -1,0 +1,36 @@
+# jev (jevos) decision API - recipe for apply/50-apps/jev/jev.yaml.
+# Spec: docs/superpowers/specs/2026-12-06-jev-design.md D4/D5.
+# Pinned inputs (spec §7, chosen 2026-12-06): upstream release jevos-v5, both assets
+# verified against the release's own SHA256SUMS.txt.
+#
+# debian-slim, NOT alpine: OpenVINO-built binaries need glibc (spec §7). The first
+# build verifies this with ldd rather than trusting it - see the workflow's probe step.
+FROM debian:bookworm-slim AS fetch
+ARG JEV_VERSION=jevos-v5
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends curl ca-certificates unzip \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+RUN curl -fsSL -o jev.tar.gz \
+      "https://github.com/feder-cr/jev/releases/download/${JEV_VERSION}/jev-linux-x64.tar.gz" \
+ && curl -fsSL -o model.zip \
+      "https://github.com/feder-cr/jev/releases/download/${JEV_VERSION}/jevos-v5-openvino-int8.zip" \
+ && curl -fsSL -o SHA256SUMS.txt \
+      "https://github.com/feder-cr/jev/releases/download/${JEV_VERSION}/SHA256SUMS.txt" \
+ && grep -E '(jev-linux-x64\.tar\.gz|jevos-v5-openvino-int8\.zip)' SHA256SUMS.txt | sha256sum -c - \
+ && tar -xzf jev.tar.gz \
+ && unzip -q model.zip -d unzipped \
+ && rm jev.tar.gz model.zip
+
+FROM debian:bookworm-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libgomp1 \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd -r -u 10001 -d /nonexistent jev
+COPY --from=fetch /src/jev/ /opt/jev/
+COPY --from=fetch /src/unzipped/model/ /opt/jev/model/
+USER 10001
+EXPOSE 8017
+# serve args live in the Deployment (the tree's convention is explicit args in the manifest),
+# so the image ships a bare entrypoint and no CMD opinions.
+ENTRYPOINT ["/opt/jev/jev"]
