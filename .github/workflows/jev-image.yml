@@ -22,55 +22,28 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - name: Probe round 4 - diagnose the GHCR_TOKEN 404
+      - name: Probe round 5 - unencoded slash in the package-name path
         env:
           GH_TOKEN: ${{ secrets.GHCR_TOKEN }}
         run: |
-          # NOT set -e. Round 4 question: the operator says the secret is a classic
-          # PAT with read:packages + delete:packages, yet the merged workflow's
-          # listing call got 404 "Package not found." (run 47687138937). GitHub
-          # masks auth failures as 404, so test the token itself:
-          #   D1  GET /user - whose account is it, classic or fine-grained, and
-          #       what does x-oauth-scopes actually say the token carries
-          #   D2  the exact failing listing via raw curl - status + full body
-          #   D3  the same listing without package_type, in case the query param
-          #       is what the token type rejects
-          #   D4  the single-package GET by URL-encoded name (k8s-titan%2Fjev)
-          #   D5  the exact gh CLI call that failed in the workflow
+          # NOT set -e. Round 4 left two candidate causes for the workflow's
+          # 404: the --paginate listing call, or the versions call - which the
+          # log cannot distinguish, because both are silent on success. Round 4
+          # proved the listing works with the token, so the versions call is the
+          # suspect: the workflow interpolates PKG_NAME=k8s-titan/jev UNENCODED
+          # into users/.../packages/container/k8s-titan/jev/versions, and the
+          # docs require %2F for the slash. Test both forms, and clear
+          # --paginate as a suspect with E3.
           set -uo pipefail
 
-          echo "### D1: GET /user - identity + granted scopes"
-          code=$(curl -s -o /tmp/d1.json -w '%{http_code}' -D /tmp/d1.h \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            -H "Accept: application/vnd.github+json" \
-            https://api.github.com/user)
-          echo "GET /user -> HTTP $code"
-          grep -i 'x-oauth-scopes\|x-accepted-oauth-scopes\|github-authentication-token-expiration' /tmp/d1.h \
-            || echo "(no x-oauth-scopes header - NOT a classic PAT, or no scopes)"
-          jq '{login: .login, type: .type, message: .message}' /tmp/d1.json 2>/dev/null || head -c 300 /tmp/d1.json
-          echo "token prefix: $(printf '%s' "$GH_TOKEN" | cut -c1-4)*** (len ${#GH_TOKEN})"
+          echo "### E1: UNENCODED - the exact form the workflow uses"
+          gh api "users/javierarrieta/packages/container/k8s-titan/jev/versions?per_page=100" --jq 'length' || echo "E1 failed rc=$?"
 
-          echo "### D2: raw listing users/javierarrieta/packages?package_type=container"
-          code=$(curl -s -o /tmp/d2.json -w '%{http_code}' \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/users/javierarrieta/packages?package_type=container")
-          echo "list -> HTTP $code"; head -c 600 /tmp/d2.json; echo
+          echo "### E2: ENCODED %2F - the documented form"
+          gh api "users/javierarrieta/packages/container/k8s-titan%2Fjev/versions?per_page=100" --jq 'length' || echo "E2 failed rc=$?"
 
-          echo "### D3: same listing WITHOUT package_type"
-          code=$(curl -s -o /tmp/d3.json -w '%{http_code}' \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/users/javierarrieta/packages")
-          echo "list no-param -> HTTP $code"; head -c 600 /tmp/d3.json; echo
+          echo "### E3: --paginate listing (clear the paginate suspect)"
+          gh api --paginate "users/javierarrieta/packages?package_type=container" --jq 'length' || echo "E3 failed rc=$?"
 
-          echo "### D4: single package GET users/javierarrieta/packages/container/k8s-titan%2Fjev"
-          code=$(curl -s -o /tmp/d4.json -w '%{http_code}' \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/users/javierarrieta/packages/container/k8s-titan%2Fjev")
-          echo "single package -> HTTP $code"; head -c 600 /tmp/d4.json; echo
-
-          echo "### D5: the exact gh CLI call that failed in run 47687138937"
-          gh api "users/javierarrieta/packages?package_type=container" \
-            --jq 'first(.[] | select(.name=="k8s-titan/jev") | .id) // "no-match"' || echo "gh failed with rc=$?"
+          echo "### E4: ENCODED single-package GET, id field the workflow jq expects"
+          gh api "users/javierarrieta/packages/container/k8s-titan%2Fjev" --jq '.id' || echo "E4 failed rc=$?"
