@@ -141,14 +141,25 @@ jobs:
           # Snapshot the versions BEFORE deleting any: gh pagination is offset-based, so
           # deleting while listing shifts the pages and can skip versions. per_page=100
           # plus --paginate covers the whole set, not just the first page.
+          # The TSV is id, NAME (the manifest digest), tags - read off the real payload
+          # (probe round 6, run 47699169643): the version object carries NO
+          # package_version key, .name IS the required manifest-digest field, and tags
+          # live at .metadata.container.tags. The previous jq emitted .package_version
+          # (always null -> empty middle field) plus the digest in field three, and a
+          # tab is IFS-whitespace: runs of tabs collapse to one delimiter, so the empty
+          # middle field shifted the digest into VERSION and left DIGEST empty - and
+          # grep -qF "" matches every line, a silent keep-everything no-op (run
+          # 47697956715: 15 versions kept, 0 deleted, job green). Two always-present
+          # fields cannot collapse, and the loop refuses an empty digest loudly instead.
           gh api --paginate "users/${OWNER}/packages/container/${PKG_NAME_ENC}/versions?per_page=100" \
-            --jq '.[] | [.id, .package_version, (.container_metadata?.config.digest // .name)] | @tsv' \
+            --jq '.[] | [.id, .name, ((.metadata.container.tags // []) | join(","))] | @tsv' \
             > jev-versions.tsv
-          while IFS=$'\t' read -r VID VERSION DIGEST; do
+          while IFS=$'\t' read -r VID DIGEST TAGS; do
+              [ -n "$DIGEST" ] || { echo "FAIL: version $VID has no digest in .name - the payload shape changed again"; exit 1; }
               if echo "$KEEP" | grep -qF "$DIGEST"; then
-                echo "keep  version $VERSION ($DIGEST)"
+                echo "keep  version $DIGEST [tags: ${TAGS:-none}]"
               else
-                echo "delete version $VERSION ($DIGEST)"
+                echo "delete version $DIGEST [tags: ${TAGS:-none}]"
                 gh api -X DELETE "users/${OWNER}/packages/container/${PKG_NAME_ENC}/versions/$VID"
               fi
             done < jev-versions.tsv
