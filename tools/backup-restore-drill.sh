@@ -16,11 +16,15 @@
 #   * It never writes to a PVC whose name does not end in -drill.
 #   * It never puts a credential on the operator's machine. restic runs in a Job that
 #     envFrom's backup-minio-secrets; this script only applies Jobs and reads their logs.
-#   * It never holds a repository lock. Every restic call that touches the repo runs with
-#     --no-lock, and each stage asserts at the end that no lock named after its own pod
-#     survived (#240: a probe orphaned a lock that blocked forget/prune for 28 hours while
-#     the probe itself reported green; restic never clears a foreign lock by itself, so an
-#     orphan outlives the pod that made it).
+#   * It never leaves a lock behind from its own calls. Every restic call THIS SCRIPT
+#     issues runs with --no-lock, and the probe and restore stages assert at the end that
+#     no lock named after their own pod survived (#240: a probe orphaned a lock that
+#     blocked forget/prune for 28 hours while the probe itself reported green; restic never
+#     clears a foreign lock by itself, so an orphan outlives the pod that made it).
+#     cleanup runs no restic and asserts nothing. The carve-out is the shared preflight:
+#     `restic cat config` (apply/70-backup/preflight.yaml:89; cmd_cat.go:72 at v0.20.0
+#     routes cat through openWithReadLock) takes a brief non-exclusive lock of its own,
+#     and a pod killed mid-preflight is the one orphan shape no assertion can catch.
 #
 # Needs an admin context; the read-only k8s-reader identity cannot create Jobs, which is
 # why this is operator-run. The guard proves it with a server-side dry-run of the real Job
@@ -68,12 +72,12 @@ while [ $# -gt 0 ]; do
     --namespace) NS="$2"; shift 2 ;;
     --pvc)       PVC="$2"; shift 2 ;;
     --keep)      KEEP=1; shift ;;
-    -h|--help)   sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    -h|--help)   sed -n '2,43p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 
-case "$STAGE" in probe|restore|cleanup) ;; *) sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;; esac
+case "$STAGE" in probe|restore|cleanup) ;; *) sed -n '2,43p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;; esac
 [ -n "$CTX" ] || { echo "REFUSE: no context. Pass --context <admin ctx> or set DRILL_CONTEXT." >&2; exit 1; }
 
 SCRATCH="${PVC}-drill"
@@ -161,8 +165,11 @@ if [ -n "$SNAP" ]; then
   echo "== first ls --json records (format evidence) =="
   restic ls --no-lock --json "$SNAP" | head -3
 fi
-# THE LOCK ASSERTION (#240). Every repo-touching call above runs --no-lock, so this pod
-# cannot create a repository lock, and a lock listed here belongs to another process --
+# THE LOCK ASSERTION (#240). Every repo-touching call this script issues above runs
+# --no-lock, so the only lock this pod can create is the one the shared preflight takes
+# via `restic cat config` (preflight.yaml:89; cmd_cat.go:72 at v0.20.0 takes a
+# non-exclusive lock) -- the assertion is the backstop for what that call leaves behind
+# -- and any other lock listed here belongs to another process --
 # a concurrent nightly backup or the housekeeping prune -- which is expected, not a
 # failure. What must never happen is a lock named after THIS pod: that means some restic
 # call here lost its --no-lock and can orphan one behind a killed pod, and an orphan
@@ -429,11 +436,14 @@ show_logs() { "${K[@]}" logs "job/$1" 2>&1 || true; }
 # can-i said no for both `job` and `jobs.batch` while `kubectl apply` of the same Job
 # succeeded -- SelfSubjectAccessReview is not a trustworthy answer for this cluster, and
 # it already caused one wrong claim about who could run the fix (#240). The truthful
-# probe is a server-side dry-run of the actual manifest: it exercises the same admission
-# and authorization path as the real apply, creates nothing, and cannot disagree with
-# what the apply would do. It runs here so the manifest it probes is the one the drill
-# would apply.
-if ! job_manifest "$PROBE_JOB" probe | "${K[@]}" apply --dry-run=server -f - >/dev/null 2>&1; then
+# probe is a server-side dry-run: it exercises the same admission and authorization path
+# as the real apply, creates nothing, and cannot disagree with what that apply would do.
+# It dry-runs the PROBE stage's manifest; the restore stage applies a different one (extra
+# capabilities, the scratch-PVC volume), but the verbs, resource and namespace are the
+# same, so what the dry-run proves carries over. stderr is deliberately left visible: a
+# dry-run can be refused for quota, policy or webhook reasons too, and the operator needs
+# the server's answer rather than this script's guess.
+if ! job_manifest "$PROBE_JOB" probe | "${K[@]}" apply --dry-run=server -f - >/dev/null; then
   echo "REFUSE: server-side dry-run of the drill Job was rejected in $NS with context '$CTX'. Needs an admin context; k8s-reader is read-only." >&2
   exit 1
 fi
