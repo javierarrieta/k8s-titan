@@ -206,15 +206,23 @@ live volume would pass whether or not the repository worked.
   attribution needs the `cat lock` read. `restic unlock` in cleanup was rejected: it
   removes *every* lock including a live one, which is how you let two writers into one
   repository.
-  **The carve-out, stated because the invariant is only as strong as its weakest call:**
-  the shared preflight is *not* covered. `preflight.sh` runs `restic cat config` without
-  the flag (`apply/70-backup/preflight.yaml:89`), and at v0.20.0 `cat` routes through
-  `openWithReadLock` (`cmd_cat.go:72`), so the drill pod does take a brief non-exclusive
-  lock during preflight; the assertion is the backstop for what that call leaves behind,
+  **The carve-out, kept as dated history because it was this invariant's only stated
+  exception and closure records belong with it:** when #371 shipped this assertion
+  (2026-12-08), the shared preflight was *not* covered. `preflight.sh` ran `restic cat config` without
+  the flag (`apply/70-backup/preflight.yaml`, then line 89), and at v0.20.0 `cat` routes
+  through `openWithReadLock` (`cmd_cat.go:72`), so the drill pod took a brief non-exclusive
+  lock during preflight; the assertion was the backstop for what that call left behind,
   and a pod killed mid-preflight — the timeout kill inside preflight is exactly that
-  shape — is the one orphan no end-of-drill assertion can catch. Adding `--no-lock`
-  there would change the nightly runner's own preflight too (the ConfigMap is shared),
-  which is a deliberate separate change, not this one. And when the attribution read
+  shape — was the one orphan no end-of-drill assertion could catch. It was deferred
+  because adding `--no-lock` there would change the nightly runner's own preflight too
+  (the ConfigMap is shared), which #371 called a deliberate separate change. That change
+  is #372, same date: the preflight now passes `--no-lock` (the probe is a read-only GET,
+  and `openWithReadLock` passes the lock-suppression arg straight through —
+  `cmd/restic/lock.go:38` → `internalOpenWithLocked`, `lock.go:18-28`, where dryRun skips
+  `LockRepo` and puts the repo in dry-run mode, so lock handling is skipped entirely while
+  DNS, TCP, TLS, endpoint and credentials are still exercised). **The carve-out no longer
+  exists: every restic call either path makes is now lock-free**, so a lock bearing the
+  drill pod's hostname is a regression, not a window. And when the attribution read
   itself fails, the drill prints `CANNOT_READ_LOCK` and exits on its normal verdict: the
   lock is logged but NOT attributed, so that is manual follow-up, not a pass.
 - **busybox `ash`, not bash.** The in-pod scripts run under the restic image's `/bin/sh`.
@@ -311,7 +319,7 @@ Scratch PVC and Jobs were cleaned up on both failure paths, as designed.
 | `ABORT: no snapshot found for tag <pvc>` | the tag is the PVC name, set in `runner.sh`. A renamed PVC has old snapshots under the old tag and none under the new one. |
 | `paths_match=no` with plausible counts | check the `volume/` prefix assumption before believing anything else |
 | `content_samples=k/n` | the repository is readable and the tree is complete but bytes differ — stop and treat the repository as suspect, do not re-run |
-| `LOCK_LEFT_BEHIND <id> created by <pod>` | a locking restic call ran inside the drill pod — the assertion found a lock whose hostname is the drill's own. Retention (`forget`/`prune`) is blocked until someone runs `restic unlock`. Two candidate sources: a missing `--no-lock` in this script — find it before re-running — or the orphan came from a timed-out preflight attempt (`restic cat config`, which takes a lock) that a later attempt recovered from, in which case there is no missing flag in this script to find. A third shape exists where the pod died mid-preflight: the orphan is from preflight's `restic cat config` and the assertion never runs at all, so this row does not fire — find the lock by listing manually. |
+| `LOCK_LEFT_BEHIND <id> created by <pod>` | a locking restic call ran inside the drill pod — the assertion found a lock whose hostname is the drill's own. Retention (`forget`/`prune`) is blocked until someone runs `restic unlock`. One candidate source: a locking `restic` call in this script that lost its `--no-lock` — a regression; find the missing flag before re-running. Two other shapes were live once and are historical (#372, 2026-12-08): a timed-out preflight attempt orphaning a lock that a later attempt recovered from, and a pod dying mid-preflight before the assertion ever runs — both were preflight's `restic cat config` taking a lock, which the shared preflight stopped doing that day. If a lock of either old shape turns up in an incident dated before that, the record is in the traps bullet above. |
 | `CANNOT_READ_LOCK <id>` | `restic cat lock` failed for a listed lock: the lock is logged but NOT attributed, and the drill still exits on its normal verdict. Manual follow-up — read the lock by hand or check the runner/housekeeping pods; do not re-run blind. |
 | `lchown …: operation not permitted` | restore container lacks `CAP_CHOWN`. Content is fine; ownership is not. |
 | `failed to restore timestamp of …: operation not permitted` | lacks `CAP_FOWNER` — `utimensat` on a file whose owner is not us. See the capability bullet. |

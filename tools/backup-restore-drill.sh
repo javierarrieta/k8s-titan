@@ -21,10 +21,11 @@
 #     no lock named after their own pod survived (#240: a probe orphaned a lock that
 #     blocked forget/prune for 28 hours while the probe itself reported green; restic never
 #     clears a foreign lock by itself, so an orphan outlives the pod that made it).
-#     cleanup runs no restic and asserts nothing. The carve-out is the shared preflight:
-#     `restic cat config` (apply/70-backup/preflight.yaml:89; cmd_cat.go:72 at v0.20.0
-#     routes cat through openWithReadLock) takes a brief non-exclusive lock of its own,
-#     and a pod killed mid-preflight is the one orphan shape no assertion can catch.
+#     cleanup runs no restic and asserts nothing. There was one carve-out and it is now
+#     historical (#372, 2026-12-08): the shared preflight used to run `restic cat config`
+#     without the flag, and at v0.20.0 `cat` routes through openWithReadLock (cmd_cat.go:72),
+#     so a pod killed mid-preflight was the one orphan shape no assertion could catch. The
+#     preflight now passes --no-lock too (apply/70-backup/preflight.yaml:104), closing it.
 #
 # Needs an admin context; the read-only k8s-reader identity cannot create Jobs, which is
 # why this is operator-run. The guard proves it with a server-side dry-run of the real Job
@@ -72,12 +73,12 @@ while [ $# -gt 0 ]; do
     --namespace) NS="$2"; shift 2 ;;
     --pvc)       PVC="$2"; shift 2 ;;
     --keep)      KEEP=1; shift ;;
-    -h|--help)   sed -n '2,43p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    -h|--help)   sed -n '2,44p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 
-case "$STAGE" in probe|restore|cleanup) ;; *) sed -n '2,43p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;; esac
+case "$STAGE" in probe|restore|cleanup) ;; *) sed -n '2,44p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;; esac
 [ -n "$CTX" ] || { echo "REFUSE: no context. Pass --context <admin ctx> or set DRILL_CONTEXT." >&2; exit 1; }
 
 SCRATCH="${PVC}-drill"
@@ -166,15 +167,16 @@ if [ -n "$SNAP" ]; then
   restic ls --no-lock --json "$SNAP" | head -3
 fi
 # THE LOCK ASSERTION (#240). Every repo-touching call this script issues above runs
-# --no-lock, so the only lock this pod can create is the one the shared preflight takes
-# via `restic cat config` (preflight.yaml:89; cmd_cat.go:72 at v0.20.0 takes a
-# non-exclusive lock) -- the assertion is the backstop for what that call leaves behind
-# -- and any other lock listed here belongs to another process --
+# --no-lock, and the shared preflight does too since #372 (2026-12-08: `restic cat
+# config` now takes no lock; at v0.20.0 it used to route through openWithReadLock,
+# cmd_cat.go:72) -- so nothing in this pod takes a lock on any path, and any other
+# lock listed here belongs to another process --
 # a concurrent nightly backup or the housekeeping prune -- which is expected, not a
-# failure. What must never happen is a lock named after THIS pod: that means some restic
-# call here lost its --no-lock and can orphan one behind a killed pod, and an orphan
-# blocks forget/prune until a human runs restic unlock. `list locks` never locks the repo
-# itself (v0.20.0 cmd_list.go hardcodes no-lock for it) and `cat lock <id>` reads the lock
+# failure. What must never happen is a lock named after THIS pod: with every call here
+# lock-free, that is a regression -- some restic call lost its --no-lock and can orphan
+# one behind a killed pod, and an orphan blocks forget/prune until a human runs restic
+# unlock. `list locks` never locks the repo itself
+# (v0.20.0 cmd_list.go hardcodes no-lock for it) and `cat lock <id>` reads the lock
 # JSON, whose hostname field is the pod name.
 echo "== repo locks at end of drill =="
 DRILL_LOCKS=$(restic list locks)
@@ -187,7 +189,7 @@ else
     LOCK_JSON=$(restic cat lock --no-lock "$LOCK_ID") || { echo "CANNOT_READ_LOCK $LOCK_ID" >&2; continue; }
     echo "$LOCK_JSON"
     if [ -n "$MY_HOST" ] && echo "$LOCK_JSON" | grep -q "$MY_HOST"; then
-      echo "LOCK_LEFT_BEHIND $LOCK_ID created by $MY_HOST -- a locking restic call ran in this pod. Retention is blocked until someone runs restic unlock. Two candidate sources: a missing --no-lock in this script, or a timed-out preflight attempt (restic cat config takes a lock at v0.20.0) that a later attempt recovered from -- the second shape has no missing flag to find." >&2
+      echo "LOCK_LEFT_BEHIND $LOCK_ID created by $MY_HOST -- a locking restic call ran in this pod. Retention is blocked until someone runs restic unlock. One candidate source now: a locking restic call in this script that lost its --no-lock -- the shared preflight stopped taking a lock on 2026-12-08 (#372), so a lock bearing this hostname is a regression; find the missing flag before re-running." >&2
       exit 1
     fi
   done
@@ -283,10 +285,10 @@ if [ "$PATHS_MATCH" = yes ] && [ "$EXPECTED_BYTES" = "$ACTUAL_BYTES" ] \
 echo "DRILL_RESULT target=$BACKUP_TAG snapshot=$SNAP files_expected=$EXPECTED_FILES files_restored=$ACTUAL_FILES bytes_expected=$EXPECTED_BYTES bytes_restored=$ACTUAL_BYTES paths_match=$PATHS_MATCH content_samples=$SAMPLES_OK/$SAMPLES match=$MATCH"
 # THE LOCK ASSERTION (#240) -- same block as the probe script, and it runs BEFORE the
 # final match test on purpose: a lock must be reported even on a run whose bytes did not
-# match, because the two failures are unrelated and both need to be visible. The carve-out
-# from the probe block applies here identically: the shared preflight takes a brief
-# non-exclusive lock via `restic cat config`, and that window is the residual the lock
-# assertion below backs up.
+# match, because the two failures are unrelated and both need to be visible. The same
+# no-lock state applies here as in the probe block: the shared preflight has taken no lock
+# since #372 (2026-12-08), so a lock bearing this hostname is a regression -- every call
+# in this pod, preflight included, runs lock-free.
 echo "== repo locks at end of drill =="
 DRILL_LOCKS=$(restic list locks)
 if [ -z "$DRILL_LOCKS" ]; then
@@ -298,7 +300,7 @@ else
     LOCK_JSON=$(restic cat lock --no-lock "$LOCK_ID") || { echo "CANNOT_READ_LOCK $LOCK_ID" >&2; continue; }
     echo "$LOCK_JSON"
     if [ -n "$MY_HOST" ] && echo "$LOCK_JSON" | grep -q "$MY_HOST"; then
-      echo "LOCK_LEFT_BEHIND $LOCK_ID created by $MY_HOST -- a locking restic call ran in this pod. Retention is blocked until someone runs restic unlock. Two candidate sources: a missing --no-lock in this script, or a timed-out preflight attempt (restic cat config takes a lock at v0.20.0) that a later attempt recovered from -- the second shape has no missing flag to find." >&2
+      echo "LOCK_LEFT_BEHIND $LOCK_ID created by $MY_HOST -- a locking restic call ran in this pod. Retention is blocked until someone runs restic unlock. One candidate source now: a locking restic call in this script that lost its --no-lock -- the shared preflight stopped taking a lock on 2026-12-08 (#372), so a lock bearing this hostname is a regression; find the missing flag before re-running." >&2
       exit 1
     fi
   done

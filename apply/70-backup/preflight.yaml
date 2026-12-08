@@ -78,15 +78,30 @@ data:
 
     echo "preflight: probing ${REPO_HOST} with 'restic cat config'"
 
-    # 'restic cat config' is the smallest possible authenticated backend request: one GET for
-    # the repo config file. No index read, no snapshot listing, so it stays fast on a large
-    # repo over a slow uplink while still exercising DNS, TCP, TLS, the endpoint and the
-    # credentials. It is used instead of busybox wget because wget's HTTPS depends on an
-    # external ssl_client helper that has broken across Alpine releases -- a base-image change
-    # must not be able to make every backup abort spuriously.
+    # 'restic cat config --no-lock' is the smallest possible authenticated backend request:
+    # one GET for the repo config file. No index read, no snapshot listing, so it stays fast
+    # on a large repo over a slow uplink while still exercising DNS, TCP, TLS, the endpoint
+    # and the credentials. It is used instead of busybox wget because wget's HTTPS depends on
+    # an external ssl_client helper that has broken across Alpine releases -- a base-image
+    # change must not be able to make every backup abort spuriously.
+    #
+    # WHY --no-lock (#372, 2026-12-08). Without the flag this probe takes a repository lock:
+    # at the pinned v0.20.0, `cat` routes through openWithReadLock (cmd_cat.go:72), which
+    # acquires a non-exclusive lock for the duration of one GET. The busybox timeout below can
+    # kill the probe mid-call (exit 130/143, the case handled further down), and a killed
+    # restic never releases what it took -- and nothing clears it later: stale-lock removal
+    # (RemoveStaleLocks, internal/repository/lock.go:269) runs only under `restic unlock`
+    # (cmd/restic/cmd_unlock.go:57), while acquisition fails against any lock still held.
+    # That is the exact mechanism of #240: a timed-out probe orphaned a lock and retention
+    # stalled 28 hours while the probe itself reported green. --no-lock is safe here because
+    # the probe is a read-only GET: openWithReadLock passes the lock-suppression arg straight
+    # through (cmd/restic/lock.go:38 -> internalOpenWithLocked, lock.go:18-28, where dryRun
+    # skips LockRepo and puts the repo in dry-run mode -- reads pass, backend writes are
+    # ignored, and a read makes none). The probe still exercises DNS, TCP, TLS, the endpoint
+    # and the credentials; only the lock handling is skipped.
     i=1
     while [ "$i" -le "$ATTEMPTS" ]; do
-      ERR=$(timeout "$CONNECT_TIMEOUT" restic cat config 2>&1 >/dev/null)
+      ERR=$(timeout "$CONNECT_TIMEOUT" restic cat config --no-lock 2>&1 >/dev/null)
       RC=$?
       case "$RC" in
         0)
