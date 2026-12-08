@@ -144,7 +144,6 @@ live volume would pass whether or not the repository worked.
 - **`for p in $(…)` would have sampled the wrong files.** A filename containing a space
   word-splits, so the sample loop reads from a file with `while IFS= read -r` — the same
   reason `runner.sh` redirects from a file instead of piping into a loop.
-- **`local-path`, not `local-path-retain`, for the scratch PVC.**
 - **`local-path`, not `local-path-retain`, for the scratch PVC.** Retain leaves a
   `Released` PV behind when the PVC is deleted. titan already carries five of those from
   earlier provisioning churn (#114). A drill that adds litter is a drill people stop
@@ -153,15 +152,16 @@ live volume would pass whether or not the repository worked.
   the opt-in the discovery CronJob selects on. Annotate a scratch volume and a drill
   artifact becomes production backup data, and `make backup-coverage` would count it.
 - **The restic image digest is pinned to the same value the nightly jobs pin** — `RESTIC_IMAGE`
-  in `runner.yaml` and the image in `housekeeping.yaml`. A drill that
+  in `runner.yaml`, the image in `housekeeping.yaml`, and `RESTIC_IMAGE` in this script. A drill that
   quietly used a newer restic than production is a drill of a different code path. The
   spec records that techdelivery's restore image once let `restic snapshots --last 1`
   misparse in 0.19.x, which made every tag-based restore claim no snapshot existed — the
-  digest is the guard against reliving that. **It is a convention, not a gate, and it has
-  already slipped:** `housekeeping` moved to 0.20.0 on 2026-11-22 while `runner.yaml` and this
+  digest is the guard against reliving that. **It is a convention, and since the gate in
+  `backup-coverage-check.py` it is also enforced.** Why it needed enforcing: `housekeeping`
+  moved to 0.20.0 on 2026-11-22 while `runner.yaml` and this
   script stayed on 0.19.1 for sixteen days, so the repository was written by one restic and
   pruned by another and nothing in `make check` noticed. Three places now carry one value; a
-  bump must touch all three.
+  bump must touch all three, and `make backup-coverage` fails when it does not.
 - **busybox `ash`, not bash.** The in-pod scripts run under the restic image's `/bin/sh`.
   No bashisms, no `jq` — the snapshot id is pulled out with `tr`/`sed`, the same way
   `runner.sh` avoids `jq` for the same reason.
