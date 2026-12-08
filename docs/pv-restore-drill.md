@@ -35,6 +35,16 @@ kubectl --context titan auth can-i create pod                   -> no
                                        get cronjob                  -> yes
 ```
 
+**But `auth can-i` is not the guard, and it is not trustworthy on this cluster.**
+Measured 2026-11-04 against the `titan` context, `auth can-i create jobs` **and**
+`jobs.batch` both returned `no` while `kubectl apply -f job.yaml` of the same Job
+succeeded (#240). A SelfSubjectAccessReview answer that disagrees with the admission
+path is worse than no answer — the script's old `can-i` guard would have refused runs
+that were perfectly entitled to run. The guard is now a **server-side dry-run of the
+real Job manifest** (`kubectl apply --dry-run=server`), which exercises the same
+admission and authorization path as the actual apply, creates nothing, and cannot
+disagree with what the apply would do.
+
 So run it with an admin context:
 
 ```sh
@@ -162,6 +172,33 @@ live volume would pass whether or not the repository worked.
   script stayed on 0.19.1 for sixteen days, so the repository was written by one restic and
   pruned by another and nothing in `make check` noticed. Three places now carry one value; a
   bump must touch all three, and `make backup-coverage` fails when it does not.
+- **The drill must never hold a repository lock — and it used to.** restic takes a lock
+  whenever it opens the repo, **read-only commands included**: at v0.20.0 `cmd_restore.go`,
+  `cmd_snapshots.go`, `cmd_ls.go` and `cmd_dump.go` all route through `openWithReadLock`,
+  which skips the lock only when `--no-lock` is set. A pod killed before restic exits
+  cleanly (probe timeout, eviction, job TTL) orphans the lock, and restic never removes a
+  foreign lock by itself — stale-lock removal exists only in `restic unlock`. This is not
+  hypothetical: the 2026-11-03 probe orphaned a lock that blocked the nightly
+  `forget`/`prune` for 28 hours (`repo already locked, waiting up to 0s` →
+  `BackoffLimitExceeded`), while backups kept succeeding — and that coincidence is what
+  made the incident confusing (#240). The restic lock model, from the source, answers the
+  question the issue left open: locks come in **exclusive and non-exclusive** flavors
+  (`internal/repository/lock_file.go:22-24`), many non-exclusive ones coexist freely, and a
+  non-exclusive request only fails against an *exclusive* holder. `backup` takes a
+  non-exclusive lock (`cmd_backup.go:541`), so it never collided with the drill's orphan
+  and never cleared anything; `forget` and `prune` take an **exclusive** lock
+  (`cmd_forget.go:195`, `cmd_prune.go:195`), which is exactly the pair that stalled.
+  The fix: **`--no-lock` on every repo-touching call** — for read-only commands it changes
+  nothing about the read (the dry-run backend passes reads through and ignores backend
+  writes, which a read never makes, and `restore` writes only to its local `--target`) —
+  plus an **end-of-drill assertion** that runs `restic list locks` (which never locks the
+  repo itself — `cmd_list.go` hardcodes no-lock for it) and `restic cat lock <id>`, failing
+  the drill only when a lock's hostname is the drill's own pod. Locks belonging to a
+  concurrent nightly backup or the housekeeping prune are logged, not failed: the assertion
+  is about what this drill leaves behind, and `restic list locks` prints only lock ids, so
+  attribution needs the `cat lock` read. `restic unlock` in cleanup was rejected: it
+  removes *every* lock including a live one, which is how you let two writers into one
+  repository.
 - **busybox `ash`, not bash.** The in-pod scripts run under the restic image's `/bin/sh`.
   No bashisms, no `jq` — the snapshot id is pulled out with `tr`/`sed`, the same way
   `runner.sh` avoids `jq` for the same reason.
@@ -256,6 +293,7 @@ Scratch PVC and Jobs were cleaned up on both failure paths, as designed.
 | `ABORT: no snapshot found for tag <pvc>` | the tag is the PVC name, set in `runner.sh`. A renamed PVC has old snapshots under the old tag and none under the new one. |
 | `paths_match=no` with plausible counts | check the `volume/` prefix assumption before believing anything else |
 | `content_samples=k/n` | the repository is readable and the tree is complete but bytes differ — stop and treat the repository as suspect, do not re-run |
+| `LOCK_LEFT_BEHIND <id> created by <pod>` | a locking restic call ran inside the drill pod — some invocation lost its `--no-lock`. Retention (`forget`/`prune`) is blocked until someone runs `restic unlock`; find the missing flag before re-running. |
 | `lchown …: operation not permitted` | restore container lacks `CAP_CHOWN`. Content is fine; ownership is not. |
 | `failed to restore timestamp of …: operation not permitted` | lacks `CAP_FOWNER` — `utimensat` on a file whose owner is not us. See the capability bullet. |
 | `WARNING: /restore/volume is absent` | the stored paths are not under `volume/` — the prefix assumption is wrong for this volume, do not trust the counts below it |

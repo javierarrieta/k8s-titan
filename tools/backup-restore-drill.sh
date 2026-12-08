@@ -16,9 +16,17 @@
 #   * It never writes to a PVC whose name does not end in -drill.
 #   * It never puts a credential on the operator's machine. restic runs in a Job that
 #     envFrom's backup-minio-secrets; this script only applies Jobs and reads their logs.
+#   * It never holds a repository lock. Every restic call that touches the repo runs with
+#     --no-lock, and each stage asserts at the end that no lock named after its own pod
+#     survived (#240: a probe orphaned a lock that blocked forget/prune for 28 hours while
+#     the probe itself reported green; restic never clears a foreign lock by itself, so an
+#     orphan outlives the pod that made it).
 #
-# Needs an admin context. The read-only k8s-reader identity cannot create Jobs (measured
-# 2026-11-03: `auth can-i create job -n apps` -> no), which is why this is operator-run.
+# Needs an admin context; the read-only k8s-reader identity cannot create Jobs, which is
+# why this is operator-run. The guard proves it with a server-side dry-run of the real Job
+# manifest rather than `auth can-i`, because can-i is not a trustworthy answer here:
+# measured 2026-11-04 in the `titan` context, can-i said no for both `job` and `jobs.batch`
+# while `kubectl apply` of the same Job succeeded (#240).
 #
 #   tools/backup-restore-drill.sh probe   [--context CTX] [--namespace NS] [--pvc PVC]
 #   tools/backup-restore-drill.sh restore [--context CTX] [--namespace NS] [--pvc PVC] [--keep]
@@ -60,12 +68,12 @@ while [ $# -gt 0 ]; do
     --namespace) NS="$2"; shift 2 ;;
     --pvc)       PVC="$2"; shift 2 ;;
     --keep)      KEEP=1; shift ;;
-    -h|--help)   sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    -h|--help)   sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 
-case "$STAGE" in probe|restore|cleanup) ;; *) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;; esac
+case "$STAGE" in probe|restore|cleanup) ;; *) sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;; esac
 [ -n "$CTX" ] || { echo "REFUSE: no context. Pass --context <admin ctx> or set DRILL_CONTEXT." >&2; exit 1; }
 
 SCRATCH="${PVC}-drill"
@@ -75,10 +83,10 @@ PROBE_JOB="drill-probe-${TS}"
 RESTORE_JOB="drill-restore-${TS}"
 
 # ---- guards. Every one is a refusal, not a warning: this writes to a live cluster. ----
-if ! "${K[@]}" auth can-i create job >/dev/null 2>&1; then
-  echo "REFUSE: cannot create jobs in $NS with context '$CTX'. Needs an admin context; k8s-reader is read-only." >&2
-  exit 1
-fi
+# The job-create permission guard is further down, next to the stage dispatch: it probes
+# with a server-side dry-run of the real manifest, which needs job_manifest and the
+# in-pod scripts to exist first. Read the comment there for why `auth can-i` is not the
+# probe this script uses.
 
 PHASE=$("${K[@]}" get pvc "$PVC" -o jsonpath='{.status.phase}' 2>/dev/null || true)
 [ "$PHASE" = "Bound" ] || { echo "REFUSE: pvc/$PVC in $NS is '${PHASE:-absent}', not Bound." >&2; exit 1; }
@@ -124,21 +132,59 @@ SIZE=$("${K[@]}" get pvc "$PVC" -o jsonpath='{.spec.resources.requests.storage}'
 #   * `ls --json` emits one compact object per line, with "type":"file" and "path" and
 #     "size". The older field name was "structure-type"; both are accepted below so the
 #     drill does not break on a restic version bump in either direction.
+#
+# WHY --no-lock IS ON EVERY REPO-TOUCHING CALL BELOW. restic takes a repository lock when
+# it opens the repo -- for every command, read-only ones included. Verified against the
+# pinned tag v0.20.0: cmd_restore.go, cmd_snapshots.go, cmd_ls.go and cmd_dump.go all route
+# through openWithReadLock, which skips the lock only when --no-lock is set; without it a
+# pod killed before restic exits cleanly orphans the lock, and nothing in restic removes a
+# foreign lock automatically (stale-lock removal exists only in `restic unlock`). That is
+# what #240 was: a probe left a lock behind and forget/prune could not run for 28 hours.
+# --no-lock on a read-only command changes nothing about the read -- the dry-run backend
+# passes reads through and ignores backend writes, which a read never makes -- so the
+# failure mode is removed rather than mopped up. `restic version` touches no repo and is
+# left bare; `restic list locks` never locks by itself and is left bare for the same
+# reason it is trusted as the assertion.
 RESTIC_PROBE='
 set -eu
 export TMPDIR=/tmp
 sh /preflight/preflight.sh || { echo "ABORT: preflight failed -- S3 endpoint unreachable" >&2; exit 1; }
 restic version
 echo "== snapshots for tag $BACKUP_TAG =="
-restic snapshots --tag "$BACKUP_TAG" | tail -8
-SNAP=$(restic snapshots --tag "$BACKUP_TAG" | sed -n "s/^\([0-9a-f]\{8\}\)  .*/\1/p" | tail -1)
-[ -n "$SNAP" ] || SNAP=$(restic snapshots --tag "$BACKUP_TAG" --json | tr "," "\n" | sed -n "s/.*\"short_id\":\"\([0-9a-f]*\)\".*/\1/p" | tail -1)
+restic snapshots --no-lock --tag "$BACKUP_TAG" | tail -8
+SNAP=$(restic snapshots --no-lock --tag "$BACKUP_TAG" | sed -n "s/^\([0-9a-f]\{8\}\)  .*/\1/p" | tail -1)
+[ -n "$SNAP" ] || SNAP=$(restic snapshots --no-lock --tag "$BACKUP_TAG" --json | tr "," "\n" | sed -n "s/.*\"short_id\":\"\([0-9a-f]*\)\".*/\1/p" | tail -1)
 echo "LATEST_SNAPSHOT ${SNAP:-<none>}"
 if [ -n "$SNAP" ]; then
   # Dumping the first ls records is deliberate: if restic ever changes the JSON shape
   # again, the raw lines are in the log instead of a silent empty file list.
   echo "== first ls --json records (format evidence) =="
-  restic ls --json "$SNAP" | head -3
+  restic ls --no-lock --json "$SNAP" | head -3
+fi
+# THE LOCK ASSERTION (#240). Every repo-touching call above runs --no-lock, so this pod
+# cannot create a repository lock, and a lock listed here belongs to another process --
+# a concurrent nightly backup or the housekeeping prune -- which is expected, not a
+# failure. What must never happen is a lock named after THIS pod: that means some restic
+# call here lost its --no-lock and can orphan one behind a killed pod, and an orphan
+# blocks forget/prune until a human runs restic unlock. `list locks` never locks the repo
+# itself (v0.20.0 cmd_list.go hardcodes no-lock for it) and `cat lock <id>` reads the lock
+# JSON, whose hostname field is the pod name.
+echo "== repo locks at end of drill =="
+DRILL_LOCKS=$(restic list locks)
+if [ -z "$DRILL_LOCKS" ]; then
+  echo "no locks in repo; this drill left none behind"
+else
+  MY_HOST=$(hostname)
+  echo "$DRILL_LOCKS"
+  for LOCK_ID in $DRILL_LOCKS; do
+    LOCK_JSON=$(restic cat lock --no-lock "$LOCK_ID") || { echo "CANNOT_READ_LOCK $LOCK_ID" >&2; continue; }
+    echo "$LOCK_JSON"
+    if [ -n "$MY_HOST" ] && echo "$LOCK_JSON" | grep -q "$MY_HOST"; then
+      echo "LOCK_LEFT_BEHIND $LOCK_ID created by $MY_HOST -- a locking restic call ran in this pod. Retention is blocked until someone runs restic unlock; find the missing --no-lock." >&2
+      exit 1
+    fi
+  done
+  echo "locks above belong to other processes (concurrent backup or housekeeping), not to this drill"
 fi
 '
 
@@ -158,14 +204,17 @@ set -eu
 export TMPDIR=/tmp
 sh /preflight/preflight.sh || { echo "ABORT: preflight failed -- S3 endpoint unreachable" >&2; exit 1; }
 
-SNAP=$(restic snapshots --tag "$BACKUP_TAG" | sed -n "s/^\([0-9a-f]\{8\}\)  .*/\1/p" | tail -1)
-[ -n "$SNAP" ] || SNAP=$(restic snapshots --tag "$BACKUP_TAG" --json | tr "," "\n" | sed -n "s/.*\"short_id\":\"\([0-9a-f]*\)\".*/\1/p" | tail -1)
+SNAP=$(restic snapshots --no-lock --tag "$BACKUP_TAG" | sed -n "s/^\([0-9a-f]\{8\}\)  .*/\1/p" | tail -1)
+[ -n "$SNAP" ] || SNAP=$(restic snapshots --no-lock --tag "$BACKUP_TAG" --json | tr "," "\n" | sed -n "s/.*\"short_id\":\"\([0-9a-f]*\)\".*/\1/p" | tail -1)
 [ -n "$SNAP" ] || { echo "ABORT: no snapshot found for tag $BACKUP_TAG" >&2; exit 1; }
 echo "restoring snapshot $SNAP of tag $BACKUP_TAG into /restore"
 
 # --target only, no --overwrite: the scratch volume is empty by construction, and an
 # overwrite flag in a script invites a later edit that restores onto real data.
-restic restore "$SNAP" --target /restore
+# --no-lock is safe here specifically because restore writes only to the local --target:
+# at v0.20.0 the flag routes the repo through the dry-run backend, which passes reads
+# through and ignores backend writes -- and restore makes no backend writes.
+restic restore --no-lock "$SNAP" --target /restore
 echo "== restored tree =="; ls -la /restore
 [ -d /restore/volume ] || echo "WARNING: /restore/volume is absent -- restic did not store paths under volume/. Check the prefix assumption before believing any count below." >&2
 
@@ -176,11 +225,11 @@ echo "== restored tree =="; ls -la /restore
 # are the same population rather than two different ones that happen to agree.
 # Sorted in stored form first; every stored path here begins with `/`, so stripping that
 # prefix afterwards preserves the order and the two files stay line-aligned.
-restic ls --json "$SNAP" | grep -E "\"(type|structure-type)\":\"file\"" \
+restic ls --no-lock --json "$SNAP" | grep -E "\"(type|structure-type)\":\"file\"" \
   | sed -n "s/.*\"path\":\"\([^\"]*\)\".*/\1/p" | sort > /tmp/expected_raw.txt
 sed "s|^/||" /tmp/expected_raw.txt > /tmp/expected.txt
 EXPECTED_FILES=$(wc -l < /tmp/expected.txt | tr -d " ")
-EXPECTED_BYTES=$(restic ls --json "$SNAP" | grep -E "\"(type|structure-type)\":\"file\"" \
+EXPECTED_BYTES=$(restic ls --no-lock --json "$SNAP" | grep -E "\"(type|structure-type)\":\"file\"" \
   | sed -n "s/.*\"size\":\([0-9]*\).*/\1/p" | awk "{s+=\$1} END {print s+0}")
 
 find /restore -type f | sed "s|^/restore/||" | sort > /tmp/actual.txt
@@ -211,8 +260,8 @@ while IFS= read -r raw; do
   norm=$(printf '%s' "$raw" | sed "s|^/||")
   # Stored form first, stripped form second; a failed dump must not be scored as a hash of
   # empty input, which is why the exit status of the dump call itself decides.
-  if ! restic dump "$SNAP" "$raw" > /tmp/sample.bin 2>/dev/null; then
-    restic dump "$SNAP" "/$norm" > /tmp/sample.bin 2>/dev/null || { echo "CANNOT_DUMP $raw" >&2; continue; }
+  if ! restic dump --no-lock "$SNAP" "$raw" > /tmp/sample.bin 2>/dev/null; then
+    restic dump --no-lock "$SNAP" "/$norm" > /tmp/sample.bin 2>/dev/null || { echo "CANNOT_DUMP $raw" >&2; continue; }
   fi
   A=$(sha256sum < /tmp/sample.bin | cut -c1-64)
   B=$(sha256sum "/restore/$norm" | cut -c1-64)
@@ -225,6 +274,26 @@ if [ "$PATHS_MATCH" = yes ] && [ "$EXPECTED_BYTES" = "$ACTUAL_BYTES" ] \
    && [ "$SAMPLES" -gt 0 ] && [ "$SAMPLES" -eq "$SAMPLES_OK" ]; then MATCH=yes; fi
 
 echo "DRILL_RESULT target=$BACKUP_TAG snapshot=$SNAP files_expected=$EXPECTED_FILES files_restored=$ACTUAL_FILES bytes_expected=$EXPECTED_BYTES bytes_restored=$ACTUAL_BYTES paths_match=$PATHS_MATCH content_samples=$SAMPLES_OK/$SAMPLES match=$MATCH"
+# THE LOCK ASSERTION (#240) -- same block as the probe script, and it runs BEFORE the
+# final match test on purpose: a lock must be reported even on a run whose bytes did not
+# match, because the two failures are unrelated and both need to be visible.
+echo "== repo locks at end of drill =="
+DRILL_LOCKS=$(restic list locks)
+if [ -z "$DRILL_LOCKS" ]; then
+  echo "no locks in repo; this drill left none behind"
+else
+  MY_HOST=$(hostname)
+  echo "$DRILL_LOCKS"
+  for LOCK_ID in $DRILL_LOCKS; do
+    LOCK_JSON=$(restic cat lock --no-lock "$LOCK_ID") || { echo "CANNOT_READ_LOCK $LOCK_ID" >&2; continue; }
+    echo "$LOCK_JSON"
+    if [ -n "$MY_HOST" ] && echo "$LOCK_JSON" | grep -q "$MY_HOST"; then
+      echo "LOCK_LEFT_BEHIND $LOCK_ID created by $MY_HOST -- a locking restic call ran in this pod. Retention is blocked until someone runs restic unlock; find the missing --no-lock." >&2
+      exit 1
+    fi
+  done
+  echo "locks above belong to other processes (concurrent backup or housekeeping), not to this drill"
+fi
 [ "$MATCH" = yes ]
 '
 
@@ -354,6 +423,20 @@ wait_for_job() {
 }
 
 show_logs() { "${K[@]}" logs "job/$1" 2>&1 || true; }
+
+# ---- the job-create permission guard: a refusal, not a warning. ----
+# Deliberately NOT `auth can-i create job`: measured 2026-11-04 in the `titan` context,
+# can-i said no for both `job` and `jobs.batch` while `kubectl apply` of the same Job
+# succeeded -- SelfSubjectAccessReview is not a trustworthy answer for this cluster, and
+# it already caused one wrong claim about who could run the fix (#240). The truthful
+# probe is a server-side dry-run of the actual manifest: it exercises the same admission
+# and authorization path as the real apply, creates nothing, and cannot disagree with
+# what the apply would do. It runs here so the manifest it probes is the one the drill
+# would apply.
+if ! job_manifest "$PROBE_JOB" probe | "${K[@]}" apply --dry-run=server -f - >/dev/null 2>&1; then
+  echo "REFUSE: server-side dry-run of the drill Job was rejected in $NS with context '$CTX'. Needs an admin context; k8s-reader is read-only." >&2
+  exit 1
+fi
 
 case "$STAGE" in
   probe)
