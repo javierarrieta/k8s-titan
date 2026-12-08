@@ -187,7 +187,7 @@ else
     LOCK_JSON=$(restic cat lock --no-lock "$LOCK_ID") || { echo "CANNOT_READ_LOCK $LOCK_ID" >&2; continue; }
     echo "$LOCK_JSON"
     if [ -n "$MY_HOST" ] && echo "$LOCK_JSON" | grep -q "$MY_HOST"; then
-      echo "LOCK_LEFT_BEHIND $LOCK_ID created by $MY_HOST -- a locking restic call ran in this pod. Retention is blocked until someone runs restic unlock; find the missing --no-lock." >&2
+      echo "LOCK_LEFT_BEHIND $LOCK_ID created by $MY_HOST -- a locking restic call ran in this pod. Retention is blocked until someone runs restic unlock. Two candidate sources: a missing --no-lock in this script, or a timed-out preflight attempt (restic cat config takes a lock at v0.20.0) that a later attempt recovered from -- the second shape has no missing flag to find." >&2
       exit 1
     fi
   done
@@ -283,7 +283,10 @@ if [ "$PATHS_MATCH" = yes ] && [ "$EXPECTED_BYTES" = "$ACTUAL_BYTES" ] \
 echo "DRILL_RESULT target=$BACKUP_TAG snapshot=$SNAP files_expected=$EXPECTED_FILES files_restored=$ACTUAL_FILES bytes_expected=$EXPECTED_BYTES bytes_restored=$ACTUAL_BYTES paths_match=$PATHS_MATCH content_samples=$SAMPLES_OK/$SAMPLES match=$MATCH"
 # THE LOCK ASSERTION (#240) -- same block as the probe script, and it runs BEFORE the
 # final match test on purpose: a lock must be reported even on a run whose bytes did not
-# match, because the two failures are unrelated and both need to be visible.
+# match, because the two failures are unrelated and both need to be visible. The carve-out
+# from the probe block applies here identically: the shared preflight takes a brief
+# non-exclusive lock via `restic cat config`, and that window is the residual the lock
+# assertion below backs up.
 echo "== repo locks at end of drill =="
 DRILL_LOCKS=$(restic list locks)
 if [ -z "$DRILL_LOCKS" ]; then
@@ -295,7 +298,7 @@ else
     LOCK_JSON=$(restic cat lock --no-lock "$LOCK_ID") || { echo "CANNOT_READ_LOCK $LOCK_ID" >&2; continue; }
     echo "$LOCK_JSON"
     if [ -n "$MY_HOST" ] && echo "$LOCK_JSON" | grep -q "$MY_HOST"; then
-      echo "LOCK_LEFT_BEHIND $LOCK_ID created by $MY_HOST -- a locking restic call ran in this pod. Retention is blocked until someone runs restic unlock; find the missing --no-lock." >&2
+      echo "LOCK_LEFT_BEHIND $LOCK_ID created by $MY_HOST -- a locking restic call ran in this pod. Retention is blocked until someone runs restic unlock. Two candidate sources: a missing --no-lock in this script, or a timed-out preflight attempt (restic cat config takes a lock at v0.20.0) that a later attempt recovered from -- the second shape has no missing flag to find." >&2
       exit 1
     fi
   done
