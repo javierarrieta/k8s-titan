@@ -555,7 +555,7 @@ Expected: build green; the digest printed. On the first run also verify, from th
 - Consumes: `jev-secrets`/`JEV_API_KEY` (Task 2); the digest from Task 3 Step 5; `QUOTA_HEADROOM_OK`/`NODE_THREADS` (Task 1).
 - Produces: the deployed host; Task 6 verifies it.
 
-- [ ] **Step 1: Write `apply/50-apps/jev/jev.yaml`.** Replace `<DIGEST-FROM-TASK-3>` with the digest Task 3 printed — this is execution data, not a placeholder to ship; the manifest never merges with angle brackets in it. Full content:
+- [x] **Step 1: Write `apply/50-apps/jev/jev.yaml`.** Replace `<DIGEST-FROM-TASK-3>` with the digest Task 3 printed — this is execution data, not a placeholder to ship; the manifest never merges with angle brackets in it. Full content:
 
 ```yaml
 # jev.titan.arrieta.eu — jev (jevos), the CPU-only yes/no decision API.
@@ -692,14 +692,23 @@ spec:
 
 `readOnlyRootFilesystem: true` is safe by construction: the model is read-only in the image, and the only writable state is the in-process cache (spec §1) — nothing writes to disk. If the first boot proves otherwise (a temp-dir demand), add an `emptyDir` at `/tmp`, do not drop the flag.
 
-- [ ] **Step 2: List the manifest.** In `apply/50-apps/kustomization.yaml`, add `jev/jev.yaml` under `resources:` with a one-line comment in the file's existing voice.
+- [x] **Step 2: List the manifest.** In `apply/50-apps/kustomization.yaml`, add `jev/jev.yaml` under `resources:` with a one-line comment in the file's existing voice.
 
-- [ ] **Step 3: Watch the gate fail, then fix it.** Build first:
+- [x] **Step 3: Watch the gate fail, then fix it.** Build first:
 
-Run: `kubectl kustomize apply/50-apps > /tmp/jev-built.yaml && make ingress-auth-check`
+> **Executed 2026-12-08, two corrections to this task as written.** (1) The target is `make ingress-auth`,
+> not `make ingress-auth-check` — there is no `-check` suffix on that target in the Makefile (the file
+> is `tools/ingress-auth-check.py`, the target is `ingress-auth`). Both commands in Steps 3 and 5 below
+> are corrected so the next executor does not run a target that does not exist. (2) The pin is
+> `sha256:84dd09a9ab0215ed70ca7bdd2b1a87d9af99a26c4e8c5a18e0803d48560da91a`, the index pushed by run
+> `48018730770` (2026-12-08, tag `jevos-v5`) — the repair run `fec241e` describes, not a digest
+> `48012909835` printed before the prune broke its children. The TDD step did what it claims: the gate
+> failed naming `apps/jev` before the two rows existed.
+
+Run: `kubectl kustomize apply/50-apps > /tmp/jev-built.yaml && make ingress-auth`
 Expected: **FAIL** naming `apps/jev` — "no `router.middlewares` and no entry in NOT_PROXY_GATED". This failure is the TDD step: it proves the gate reads the new Ingress and that the exemption must be written, not assumed.
 
-- [ ] **Step 4: Add the two gate rows** in `tools/ingress-auth-check.py`, citing each other (spec §5):
+- [x] **Step 4: Add the two gate rows** in `tools/ingress-auth-check.py`, citing each other (spec §5):
 
 In `NOT_PROXY_GATED`:
 
@@ -716,15 +725,16 @@ In `PIN_REQUIRED`:
 ```python
     ("apps", "jev"): "its NOT_PROXY_GATED row makes the bearer key the gate; the cluster runs no "
                      "HTTP->HTTPS redirect, so an unpinned router serves the key in cleartext on "
-                     ":80 (spec 2026-12-06-jev-design.md D3; same call llm and investing-agent made)",
+                     ":80 (spec 2026-12-06-jev-design.md D3; same call llm and investing-agent made) "
+                     "(apply/50-apps/jev/jev.yaml)",
 ```
 
-- [ ] **Step 5: Gates green.**
+- [x] **Step 5: Gates green.**
 
-Run: `make ingress-auth-check && make kustomize-listing && make secret-refs && make namespace-check && make check-ci`
-Expected: all pass. `secret-refs` now sees the `jev-secrets` consumer and the Task 2 Secret — the pair resolves. `ingress-auth-check` passes with both rows.
+Run: `make ingress-auth && make kustomize-listing && make secret-refs && make namespace-check && make check-ci`
+Expected: all pass. `secret-refs` now sees the `jev-secrets` consumer and the Task 2 Secret — the pair resolves. `ingress-auth` passes with both rows.
 
-- [ ] **Step 6: Commit** (one commit: manifests + listing + gate rows together, so no commit on the branch has a red gate):
+- [x] **Step 6: Commit** (one commit: manifests + listing + gate rows together, so no commit on the branch has a red gate):
 
 ```bash
 git add -A && make check-ci

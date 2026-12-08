@@ -174,6 +174,11 @@ NOT_PROXY_GATED = {
                                                  "on the VPS, so a gate here would be a behaviour "
                                                  "change rather than parity (issue #112; "
                                                  "apply/50-apps/chiclana-hass/chiclana-hass.yaml)",
+    ("apps", "jev"): "the app authenticates in-app: jev's own JEV_API_KEY bearer is required "
+                     "on every route but /health (spec 2026-12-06-jev-design.md D3, operator "
+                     "decision 2026-12-06; apply/50-apps/jev/jev.yaml). The rejected alternative "
+                     "was the llm-style edge forwardAuth, which would duplicate the same key "
+                     "into a second Secret and pod and leave jev unauthenticated behind a proxy.",
 }
 
 # The `websecure` pin, asserted for the hosts whose admission story depends on it.
@@ -182,18 +187,18 @@ NOT_PROXY_GATED = {
 # produces, and an unpinned Ingress produces one router per entrypoint. This cluster runs no
 # HTTP->HTTPS redirect (the ports.web.http.redirections.entryPoint note in
 # apply/20-infra/traefik/traefik.yaml) and port 80 is published, so an unpinned host answers in
-# cleartext. For the twelve hosts below that is not untidiness. Six of them (both Grafanas, both Home
-# Assistant passthroughs, portfolio-prism and vikunja) are allowed to have no proxy-side gate ONLY
-# because the application behind them authenticates on its own, and an application that authenticates
-# over cleartext hands the session - the Grafana session, the Home Assistant long-lived token,
-# Vikunja's `tk_` CalDAV token - to anyone on the path. The other six (llm, investing-agent,
-# teslamate, bentopdf, vert-sh, gatus) do carry a forwardAuth, and an unpinned
+# cleartext. For the thirteen hosts below that is not untidiness. Seven of them (both Grafanas, both
+# Home Assistant passthroughs, portfolio-prism, vikunja and jev) are allowed to have no proxy-side gate
+# ONLY because the application behind them authenticates on its own, and an application that
+# authenticates over cleartext hands the session - the Grafana session, the Home Assistant long-lived
+# token, Vikunja's `tk_` CalDAV token, jev's bearer key - to anyone on the path. The other six (llm,
+# investing-agent, teslamate, bentopdf, vert-sh, gatus) do carry a forwardAuth, and an unpinned
 # Ingress runs that gate on :80 as well, so the outpost cookie, the hermes session, the TeslaMate
 # session and the llm bearer token travel in the clear beside the HTTPS router. Either way, delete the
 # pin and the row above stops being a true statement while this gate still prints clean, which is the
 # exact defect this file exists to close.
 #
-# WHY ONLY TWELVE. The other apex hosts are unpinned today (coder, open-webui, opencloud, collabora,
+# WHY ONLY THIRTEEN. The other apex hosts are unpinned today (coder, open-webui, opencloud, collabora,
 # mealie, and the two tesla protocol hosts whose paths have to answer for Tesla's own fetches) and each
 # needs its own cleartext decision, made on its own evidence. Demanding the pin everywhere would either
 # fail on all of them or get widened into a skip list, and either outcome teaches the next person to
@@ -246,6 +251,10 @@ PIN_REQUIRED = {
                             "llm decision above: a long-lived bearer credential must not be offerable "
                             "on :80 (apply/50-apps/vikunja/vikunja.yaml). Same stated limit as llm - "
                             "pinning makes an `http://` client 404 rather than safe.",
+    ("apps", "jev"): "its NOT_PROXY_GATED row makes the bearer key the gate; the cluster runs no "
+                     "HTTP->HTTPS redirect, so an unpinned router serves the key in cleartext on "
+                     ":80 (spec 2026-12-06-jev-design.md D3; same call llm and investing-agent made) "
+                     "(apply/50-apps/jev/jev.yaml)",
 }
 
 # The canonical outpost forwardAuth, and the rule for every other one in the build.

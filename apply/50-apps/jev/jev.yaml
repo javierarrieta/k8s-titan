@@ -1,0 +1,132 @@
+# jev.titan.arrieta.eu — jev (jevos), the CPU-only yes/no decision API.
+# Design and the thirteen decisions: docs/superpowers/specs/2026-12-06-jev-design.md (#360).
+#
+# NO router.middlewares ANNOTATION, ON PURPOSE (spec D3, operator decision 2026-12-06):
+# the bearer key is jev's own JEV_API_KEY, enforced by the app on every route but /health.
+# The gate exemption lives in tools/ingress-auth-check.py's NOT_PROXY_GATED, which cites
+# this file — "no middleware" on an apex host reads like an oversight without that row.
+#
+# THE websecure PIN IS LOAD-BEARING: this Traefik runs no HTTP->HTTPS redirect and :80 is
+# published, so an unpinned router serves the bearer key in cleartext beside the HTTPS one
+# (spec D3/§5; same call llm and investing-agent made). Asserted by PIN_REQUIRED.
+#
+# ROTATION: changing the Secret does NOT restart this pod — env-from-secret is read once at
+# start. After a key rotation, `kubectl -n apps rollout restart deploy/jev` in the same
+# change (llm.yaml records the same trap).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jev
+  namespace: apps
+  labels:
+    app: jev
+    app.kubernetes.io/name: jev
+spec:
+  replicas: 1
+  # Recreate: a RollingUpdate would briefly run two pods, each loading the ~700 MB model
+  # and each claiming --threads workers, doubling RAM and CPU on a single-node cluster for
+  # no benefit — there is no volume to fight over, and one replica is the whole design.
+  # (No ResourceQuota exists in apps — measured 2026-12-06 — so this is node pressure, not quota.)
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: jev
+  template:
+    metadata:
+      labels:
+        app: jev
+        app.kubernetes.io/name: jev
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: jev
+          # Pinned BY DIGEST (spec D6): the workflow's cleanup deletes unpinned versions,
+          # so a tag pin could name a deleted one. Built from apply/50-apps/jev/Containerfile,
+          # upstream release jevos-v5 (jev-linux-x64.tar.gz + jevos-v5-openvino-int8.zip,
+          # verified against the release SHA256SUMS.txt) — spec §7. This digest is the index
+          # pushed by jev-image.yml run 48018730770 (2026-12-08, tag jevos-v5, the run that
+          # repaired the tag #369 records as unpullable).
+          image: ghcr.io/javierarrieta/k8s-titan/jev@sha256:84dd09a9ab0215ed70ca7bdd2b1a87d9af99a26c4e8c5a18e0803d48560da91a
+          # --host 0.0.0.0, NOT the 127.0.0.1 default: a localhost bind is unreachable
+          # through the Service and reads like a network fault (Review Focus 1).
+          # --threads 2, NOT the all-logical-CPUs default: single-node cluster, CPU is
+          # shared with everything else, and traffic is ~1 request every few minutes
+          # (spec D8 as amended 2026-12-06; matches the CPU limit below — Review Focus 5).
+          args: ["serve", "--host", "0.0.0.0", "--port", "8017", "--threads", "2", "--model-dir", "/opt/jev/model"]
+          env:
+            - name: JEV_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: jev-secrets
+                  key: JEV_API_KEY
+          ports:
+            - name: web
+              containerPort: 8017
+          # /health is unauthenticated by design (spec D9): readiness doubles as the
+          # model-load gate — the process serves nothing until the model is in memory.
+          # Liveness gets a slow start and generous failure budget so a slow load is not
+          # a crash loop (Review Focus 2).
+          readinessProbe:
+            httpGet: {path: /health, port: 8017}
+            periodSeconds: 10
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: {path: /health, port: 8017}
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            failureThreshold: 5
+          # Spec D10 as amended 2026-12-06: no ResourceQuota exists in apps (measured),
+          # and the CPU pair is sized for ~1 request every few minutes, not for throughput.
+          resources:
+            requests: {memory: 1Gi, cpu: 500m}
+            limits: {memory: 2Gi, cpu: "2"}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: jev
+  namespace: apps
+  labels:
+    app: jev
+spec:
+  selector:
+    app: jev
+  ports:
+    - name: web
+      protocol: TCP
+      port: 80
+      targetPort: web
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: jev
+  namespace: apps
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: jev.titan.arrieta.eu
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: jev
+                port:
+                  name: web
+  tls:
+    - hosts: [jev.titan.arrieta.eu]
+      secretName: titan-tls

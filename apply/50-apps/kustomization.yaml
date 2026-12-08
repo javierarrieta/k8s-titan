@@ -214,3 +214,15 @@ resources:
   # starts before its Secret exists sits crash-looping, which reads like an app bug rather than a
   # missing file — the ordering note at the top of this file applies.
   - vikunja/vikunja.yaml
+  # jev, the CPU-only yes/no decision API at jev.titan.arrieta.eu. One hand-written manifest
+  # (Deployment + Service + Ingress in namespace `apps`), so it is the shape investing-agent and
+  # portfolio-prism already have: one pod, no database, no PVC, no own Certificate — the wildcard
+  # already serves the host and `apps` is already on the Reflector allow-list, so it buys no stage
+  # and no namespace. It reads jev-secrets from 10-secrets via secretKeyRef, and carries NO
+  # proxy-side gate on purpose: the app enforces its own bearer key on every route but /health, and
+  # that decision is a row in tools/ingress-auth-check.py's NOT_PROXY_GATED plus PIN_REQUIRED, not
+  # a sentence in a comment. Design: docs/superpowers/specs/2026-12-06-jev-design.md (#360).
+  #
+  # The image is pinned BY DIGEST, and the digest is the one jev-image.yml pushed and kept — the
+  # workflow prunes every version the tree does not name, so a tag pin could name a deleted one.
+  - jev/jev.yaml
