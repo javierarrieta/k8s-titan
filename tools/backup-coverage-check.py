@@ -40,6 +40,13 @@ in the five static CronJobs and would have missed it in the child job forever. I
 instead, by rendering the heredoc with dummy values and validating it offline. See
 POD_SC_ALLOWED for what that check knows and why it knows it.
 
+AND THE RESTIC PIN. Three files pin the restic image the backup jobs run - runner.yaml (five
+references), housekeeping.yaml (two) and tools/backup-restore-drill.sh (one) - and nothing derived
+any of them from the others. #368 found the drill script documenting a restic that production had
+not run for sixteen days. check_restic_pins() below fails when those pins disagree, and the drill
+script is the reason this check reads SOURCE files rather than the built stream: it belongs to no
+kustomize build, so the stream this script's stdin carries cannot see it.
+
 WHAT IT DOES NOT PROVE, and the honest limit is wide here. It proves the wiring agrees in the tree.
 It cannot prove the annotation is on the live PVCs (coder's volumes are created at runtime and are
 annotated by coder-templates, in another repo), that Reflector is healthy, that the credential
@@ -47,6 +54,7 @@ inside the mirrored Secret is the right one, or that a backup ever ran. The firs
 cluster and belong beside `make dry-run`, which needs an admin context; the last needs the restore
 drill the spec says has not happened.
 """
+import os
 import re
 import sys
 
@@ -78,6 +86,63 @@ CONTAINER_SC_REQUIRED = {"allowPrivilegeEscalation", "capabilities"}
 
 def fail(problems, msg):
     problems.append(msg)
+
+
+# THE RESTIC PIN, KEPT IN THREE FILES. apply/70-backup/runner.yaml pins it five times (the
+# discovery CronJob plus the heredoc's child-job containers), apply/70-backup/housekeeping.yaml
+# twice, and tools/backup-restore-drill.sh once. Nothing derived any of them from the others, so
+# when restic 0.20.0 landed the runner moved and the drill did not: the drill script documented a
+# restic that production had not run for sixteen days, and a "verified restore" against it proved
+# a mechanism the nightly jobs did not actually use. #368 fixed the value; this keeps it fixed.
+#
+# Checked from the SOURCE files, not the built stream, because the drill script is not part of any
+# kustomize build - the built stream cannot see it at all. That is also why this is a regex and not
+# a parse: each of the three is one obvious, greppable line, and a shape change fails loudly below
+# rather than quietly reporting zero.
+PINS = [
+    ("apply/70-backup/runner.yaml", "RESTIC_IMAGE"),
+    ("apply/70-backup/housekeeping.yaml", "image:"),
+    ("tools/backup-restore-drill.sh", "RESTIC_IMAGE"),
+]
+PIN_RE = re.compile(r"restic/restic:(\d[\w.]*)(@sha256:[0-9a-f]{64})?")
+
+
+def check_restic_pins(problems, root):
+    """Every restic pin in the tree must be the same image string, tag AND digest.
+
+    The digest is the load-bearing half - it is the only part that cannot silently move - but a
+    tag/digest mismatch is checked too, because `restic/restic:0.20.0` with no digest at all is
+    the pin the runner comment calls a drift waiting to happen. Vacuity: this refuses to pass
+    having found no pins, the same rule the rest of this gate applies to the annotation path.
+    """
+    found = []
+    for rel, anchor in PINS:
+        path = os.path.join(root, rel)
+        try:
+            text = open(path, encoding="utf-8").read()
+        except OSError as exc:
+            fail(problems, f"the restic pin check cannot read {rel}: {exc}")
+            continue
+        hits = PIN_RE.findall(text)
+        if not hits:
+            fail(problems, f"{rel}: no restic/restic pin found - the shape changed or the file "
+                           "moved; this check must not pass by seeing nothing")
+            continue
+        # No set() here: the count reported to the operator is the number of references, and
+        # runner.yaml repeats the same line five times. Collapsing them made a green run report
+        # 3 and hid whether all five had been seen.
+        for tag, digest in hits:
+            if not digest:
+                fail(problems, f"{rel}: pinned restic/restic:{tag} with no @sha256 digest")
+            found.append((rel, f"restic/restic:{tag}{digest}"))
+    images = sorted({img for _, img in found})
+    if len(images) > 1:
+        detail = "; ".join(f"{rel} pins {img}" for rel, img in sorted(found))
+        fail(problems, f"the restic pin disagrees across the tree ({len(images)} distinct "
+                       f"images, e.g. {images[0]} and {images[-1]}): {detail}. #368 was this "
+                       "exact drift - the drill script documented a restic the runners had not "
+                       "run for sixteen days")
+    return len(found)
 
 
 def render_child_job(script):
@@ -143,6 +208,9 @@ def main():
         sys.exit(f"backup-coverage: cannot parse the built stream - {exc}")
 
     problems = []
+    # The pin check reads source files, not stdin, so it runs before anything else consumes the stream.
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    n_pins = check_restic_pins(problems, root)
     annotated = {}       # namespace -> [pvc names]
     runners = set()
     mirrored = {}        # object name -> set(namespaces) from its reflector annotation
@@ -228,7 +296,8 @@ def main():
     total = sum(len(v) for v in annotated.values())
     print(f"backup-coverage: {total} opted-in PVC(s) across {len(annotated)} namespace(s); "
           f"{len(runners)} runner(s), {len(mirrored_ns)} mirrored namespace(s), every runner "
-          "has its identity and its mirrors")
+          f"has its identity and its mirrors; restic pin agrees across {n_pins} references "
+          "in 3 files")
 
 
 if __name__ == "__main__":
