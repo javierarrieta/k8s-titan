@@ -32,11 +32,20 @@
 
 set -euo pipefail
 
-# Same digest the nightly jobs pin (apply/70-backup/runner.yaml, RESTIC_IMAGE). Keeping it
-# here rather than reading it off a live pod means a bump in one place and not the other is
+# Same digest the nightly jobs pin: RESTIC_IMAGE in apply/70-backup/runner.yaml (five
+# occurrences) and the image in apply/70-backup/housekeeping.yaml (two). Keeping it here
+# rather than reading it off a live pod means a bump in one place and not the other is
 # visible in review; it also means the drill cannot quietly pass on a newer restic than the
 # one production uses.
-RESTIC_IMAGE="restic/restic@sha256:136600b6ff6843d61d355f7f71f460a166429f35de6fd11b568fece3c9a4d510"
+#
+# THAT GUARANTEE IS A DISCIPLINE, NOT A CHECK, and it has already failed once. Nothing in
+# `make check` compares this line to the files it quotes, and housekeeping moved to 0.20.0 on
+# 2026-11-22 while this line and the runner stayed on 0.19.1: for sixteen days the repository
+# was being written by one restic and pruned by another, and the comment above still read as
+# though one image was in play. #359 closed the runner half on 2026-12-08; this closes the
+# rest. When any of the three moves, re-read all three -- the parse below is what makes that
+# safe to do, and it is re-verified against restic's source at the pinned tag.
+RESTIC_IMAGE="restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a"
 
 CTX="${DRILL_CONTEXT:-}"
 NS="mealie"
@@ -92,7 +101,8 @@ SIZE=$("${K[@]}" get pvc "$PVC" -o jsonpath='{.spec.resources.requests.storage}'
 # /restore reports "restored nothing" while restic exits 0.
 # WHICH SNAPSHOT IS THE NEWEST, and the flag that must never be used. `--last` is NOT a
 # count. At v0.19.1 it is `f.BoolVar(&opts.last, "last", false, ...)` and already marked
-# deprecated in favour of `--latest n`, so `--last 1` parses as the boolean plus a POSITIONAL
+# deprecated in favour of `--latest n` (re-read at v0.20.0, cmd_snapshots.go:67-68: same
+# BoolVar, same MarkDeprecated), so `--last 1` parses as the boolean plus a POSITIONAL
 # snapshot id of "1", which matches nothing -- and restic then says `Ignoring "filters":
 # explicit snapshot ids are given`, dropping the tag filter and returning empty. The second
 # live probe died exactly this way, on the very flag the backup spec warns about: techdelivery
@@ -104,7 +114,9 @@ SIZE=$("${K[@]}" get pvc "$PVC" -o jsonpath='{.spec.resources.requests.storage}'
 # snapshots ascending, so the last data row is the newest. The JSON path is the fallback.
 #
 # THE JSON KEYS, checked against restic's own source (cmd/restic/cmd_snapshots.go,
-# cmd_ls.go at v0.19.1) rather than guessed -- the first guess printed an empty snapshot id.
+# cmd_ls.go at v0.19.1, re-read at v0.20.0: cmd_snapshots.go:365-366 still `id` + `short_id`,
+# cmd_ls.go:126-130 still `type` + `path` + `size`) rather than guessed -- the first guess
+# printed an empty snapshot id.
 #   * `snapshots --json` emits one compact line via json.Encoder, and the id fields are
 #     "id" (full 64 hex) and "short_id". There is no "snapshot" key; that name belongs to
 #     older releases' ls output. "id" cannot collide with "short_id" because the literal
@@ -133,6 +145,9 @@ fi
 # THE PATH PREFIX, which the live evidence disproved. The assumption was that `restic backup
 # /volume` strips the leading slash and stores `volume/...`. It does not: restic 0.19.1's
 # `ls --json` reports `"path":"/volume/.secret"` and `"paths":["/volume"]`, slash intact.
+# That was measured on 0.19.1 and has NOT been re-measured on 0.20.0 -- deliberately, because
+# nothing below depends on the answer: both sides are normalised and `restic dump` is offered
+# each form in turn, so a change here shows up as a loud CANNOT_DUMP, not a fake pass.
 # Comparing those strings against `find /restore` output, which has no leading slash, would
 # report paths_match=no on a perfectly good restore. So both sides are normalised by
 # stripping a leading `/`, and `restic dump` is offered the stored form first and the
