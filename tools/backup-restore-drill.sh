@@ -25,7 +25,7 @@
 #     historical (#372, 2026-12-08): the shared preflight used to run `restic cat config`
 #     without the flag, and at v0.20.0 `cat` routes through openWithReadLock (cmd_cat.go:72),
 #     so a pod killed mid-preflight was the one orphan shape no assertion could catch. The
-#     preflight now passes --no-lock too (apply/70-backup/preflight.yaml:104), closing it.
+#     preflight now passes --no-lock too (apply/70-backup/preflight.yaml:109), closing it.
 #
 # Needs an admin context; the read-only k8s-reader identity cannot create Jobs, which is
 # why this is operator-run. The guard proves it with a server-side dry-run of the real Job
