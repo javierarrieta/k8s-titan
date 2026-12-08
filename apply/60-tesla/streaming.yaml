@@ -32,7 +32,7 @@ spec:
     spec:
       containers:
       - name: websocket
-        image: ghcr.io/myteslamate/websocket:0.1.2@sha256:3d8b98e1df946d656814d428b5f0d9e2f246b55228ea0253f7884323f22f673f
+        image: ghcr.io/myteslamate/websocket:0.1.3@sha256:14184ac08a1032047abfcb658fa03b98450cb491ea340051828ccbff34c1fea1
         ports:
         - containerPort: 8081
           name: http
