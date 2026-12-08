@@ -122,8 +122,13 @@ live volume would pass whether or not the repository worked.
   human-readable table (last row = newest, restic sorts ascending), with the JSON
   `"short_id"` as fallback. Both paths were tested against the real probe output before
   shipping.
-- **The pinned restic is 0.19.1** (`restic 0.19.1 compiled with go1.26.4`, reported by the
-  probe). The JSON key claims above were checked against the `v0.19.1` tag, not `master`.
+- **The pinned restic was 0.19.1 at drill time** (`restic 0.19.1 compiled with go1.26.4`,
+  reported by the probe); the pin has since moved to **0.20.0**, following the runner. The
+  JSON key claims above were checked against the `v0.19.1` tag, then re-read at `v0.20.0` when
+  the pin moved: `cmd_snapshots.go:365-366` still `id` + `short_id`, `cmd_ls.go:126-130` still
+  `type` + `path` + `size`, and `--last` is still a deprecated `BoolVar` at `:67-68`. What has
+  NOT been re-measured on 0.20.0 is the stored-path prefix below — the script does not depend
+  on the answer, so it stays an open question rather than a claim.
 - **The JSON key names, and `dump` not `cat`.** The first live probe printed an empty
   snapshot id, and reading restic's source instead of guessing again found three wrong
   assumptions at once:
@@ -147,11 +152,16 @@ live volume would pass whether or not the repository worked.
 - **No `backup.titan.arrieta.eu/class` annotation on the scratch PVC.** That annotation is
   the opt-in the discovery CronJob selects on. Annotate a scratch volume and a drill
   artifact becomes production backup data, and `make backup-coverage` would count it.
-- **The restic image digest is pinned to the same value as `runner.yaml`.** A drill that
+- **The restic image digest is pinned to the same value the nightly jobs pin** — `RESTIC_IMAGE`
+  in `runner.yaml` and the image in `housekeeping.yaml`. A drill that
   quietly used a newer restic than production is a drill of a different code path. The
   spec records that techdelivery's restore image once let `restic snapshots --last 1`
   misparse in 0.19.x, which made every tag-based restore claim no snapshot existed — the
-  digest is the guard against reliving that.
+  digest is the guard against reliving that. **It is a convention, not a gate, and it has
+  already slipped:** `housekeeping` moved to 0.20.0 on 2026-11-22 while `runner.yaml` and this
+  script stayed on 0.19.1 for sixteen days, so the repository was written by one restic and
+  pruned by another and nothing in `make check` noticed. Three places now carry one value; a
+  bump must touch all three.
 - **busybox `ash`, not bash.** The in-pod scripts run under the restic image's `/bin/sh`.
   No bashisms, no `jq` — the snapshot id is pulled out with `tr`/`sed`, the same way
   `runner.sh` avoids `jq` for the same reason.
