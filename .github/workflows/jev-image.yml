@@ -116,7 +116,6 @@ jobs:
           # printf on one line: a literal continuation line inside a run: | block would
           # start at column 0 and end the block scalar (this is how the first draft broke).
           KEEP="$(printf '%s\n%s' "$KEEP" "$JUST_BUILT")"
-          echo "keep-set:"; echo "$KEEP"
           # The namespace is a USER account (ghcr.io/javierarrieta/...), not an org: the
           # listing endpoint is users/<owner>/packages, not repos/.../packages and not
           # orgs/.... OWNER is derived, never hardcoded, so a repo rename cannot strand it.
@@ -138,6 +137,74 @@ jobs:
           # round 5: E1 unencoded 404, E2 encoded 200 with 12 versions). PKG stays as
           # the existence check: it proves the token can see the package at all.
           PKG_NAME_ENC="${PKG_NAME//\//%2F}"
+          # CLOSE THE KEEP-SET OVER THE REGISTRY GRAPH, NOT JUST OVER THE LISTING.
+          # GHCR lists every manifest an OCI index references as a version of its own,
+          # and buildx pushes exactly that shape: the platform manifest and the
+          # attestation manifest sit in the listing as separate rows next to the index
+          # that names them. Keeping only the index therefore protects one row and
+          # deletes what the index points at - the tag still lists, still resolves to a
+          # digest, and fails to pull with "manifest unknown". Measured 2026-12-08 on
+          # run 48012909835, the first run whose deletion actually worked: it kept
+          # sha256:b5deb620 (tag jevos-v5) and deleted sha256:9f6e4520, its only
+          # linux/amd64 child, and its attestation sha256:bb54f8d5. The tag has been
+          # unpullable ever since and every prune since would repeat it.
+          # So the keep-set is the rows the tree names, closed under the index graph.
+          # Transitive because a multi-platform build nests index over index; three
+          # rounds covers any shape buildx emits today, and a round that discovers
+          # nothing closes the set early.
+          KEEP_FILE=jev-keep.txt
+          printf '%s\n' "$KEEP" | grep -oE 'sha256:[0-9a-f]{64}' | sort -u > "$KEEP_FILE" || true
+          # The backstop. An empty keep-set deletes every version this package ever had,
+          # including the one just built. It cannot happen while JUST_BUILT is set - and
+          # "cannot happen" is what each of the last three rounds of this job said about
+          # its own failure mode.
+          [ -s "$KEEP_FILE" ] || { echo "FAIL: keep-set is empty - refusing to prune anything"; exit 1; }
+          # Registry auth is a second and different authenticator: the packages REST API
+          # above is gh plus the classic PAT; the registry below needs a bearer token from
+          # ghcr.io's own token endpoint, scoped to this repository for pull.
+          # No -f here on purpose: a refused token must land in the guard below with its
+          # explanation, not die as a bare `curl: (56)` from inside a command
+          # substitution - the same reason this job already checks GH_TOKEN is non-empty
+          # before it lets gh make its first call.
+          REG_TOKEN=$(curl -sS -u "${OWNER}:${GH_TOKEN}" \
+                        "https://ghcr.io/token?service=ghcr.io&scope=repository:${OWNER}/${PKG_NAME}:pull" \
+                      | jq -r '.token // .access_token // empty' || true)
+          [ -n "$REG_TOKEN" ] || { echo "FAIL: ghcr.io refused a pull token for ${OWNER}/${PKG_NAME} - without it there is no way to tell an index from a plain manifest, and that is the one question this step must not guess"; exit 1; }
+          # Broad Accept on purpose: the registry answers with whatever the digest
+          # actually is and jq decides. A plain image manifest has no .manifests and so
+          # contributes no children - the correct answer, not a miss.
+          MANIFEST_ACCEPT='application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json'
+          cp "$KEEP_FILE" jev-todo.txt
+          for _round in 1 2 3; do
+            [ -s jev-todo.txt ] || break
+            : > jev-new.txt
+            while IFS= read -r D; do
+              [ -n "$D" ] || continue
+              # "The registry says this manifest is not here" and "the registry did not
+              # answer" are different facts and only one of them is evidence. 404 means
+              # absent, and an absent manifest has no children to protect - tolerating it
+              # is what keeps a digest some earlier prune already deleted from bricking
+              # this job forever. Anything else (5xx, timeout, a PAT that stopped working)
+              # is not evidence at all, and the only safe reading of an unreadable
+              # manifest is that it might have children. The Accept list covers every
+              # image-manifest and index type either ecosystem has shipped, because a
+              # registry answers 404 for a manifest that EXISTS but whose type it was
+              # not told to serve - that is the one way this branch could lie.
+              CODE=$(curl -sS -o jev-manifest.json -w '%{http_code}' \
+                       -H "Authorization: Bearer ${REG_TOKEN}" -H "Accept: ${MANIFEST_ACCEPT}" \
+                       "https://ghcr.io/v2/${OWNER}/${PKG_NAME}/manifests/${D}" || echo 000)
+              case "$CODE" in
+                200) jq -r '.manifests[]?.digest // empty' jev-manifest.json >> jev-new.txt ;;
+                404) echo "note: ${D} is not in the registry, so nothing is protected beneath it" ;;
+                *) echo "FAIL: ghcr.io answered $CODE for kept manifest ${D} - refusing to prune rather than guess it is childless" >&2; exit 1 ;;
+              esac
+            done < jev-todo.txt
+            sort -u jev-new.txt -o jev-new.txt
+            # What this round found that was not already kept; empty means the set is closed.
+            comm -13 "$KEEP_FILE" jev-new.txt > jev-todo.txt
+            sort -u "$KEEP_FILE" jev-new.txt -o "$KEEP_FILE"
+          done
+          echo "keep-set, closed over index children:"; cat "$KEEP_FILE"
           # Snapshot the versions BEFORE deleting any: gh pagination is offset-based, so
           # deleting while listing shifts the pages and can skip versions. per_page=100
           # plus --paginate covers the whole set, not just the first page.
@@ -156,7 +223,7 @@ jobs:
             > jev-versions.tsv
           while IFS=$'\t' read -r VID DIGEST TAGS; do
               [ -n "$DIGEST" ] || { echo "FAIL: version $VID has no digest in .name - the payload shape changed again"; exit 1; }
-              if echo "$KEEP" | grep -qF "$DIGEST"; then
+              if grep -qF -- "$DIGEST" "$KEEP_FILE"; then
                 echo "keep  version $DIGEST [tags: ${TAGS:-none}]"
               else
                 echo "delete version $DIGEST [tags: ${TAGS:-none}]"
