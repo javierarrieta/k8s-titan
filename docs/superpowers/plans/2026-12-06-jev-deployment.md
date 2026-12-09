@@ -69,6 +69,13 @@ Things the spec implies but no single task's test exercises — each is pinned t
 
 - [ ] **Step 1: Write the minting script.** Model: `scripts/setup-mealie-secrets.sh` — same skeleton (bash, `set -euo pipefail`, trap-cleaned staging, nothing prints a value, fingerprint instead), one value instead of three, no template. Full content:
 
+> **Amended in review 2026-12-09 (the #377 review pass), and the block below is history.** The shipped
+> `scripts/setup-jev-secrets.sh` no longer tells the operator that a manual restart is THE rotation
+> step: the Deployment gained `reloader.stakater.com/auto` in review, so the refuse-to-clobber message
+> now names Reloader as the automatic path and demotes `kubectl -n apps rollout restart deploy/jev`
+> to the fallback. **The script file is the authority over this copy; do not write this block verbatim
+> over it.**
+
 ```bash
 #!/usr/bin/env bash
 # Mint jev's API key and write it to apply/10-secrets/jev-secrets.yaml.
@@ -176,8 +183,8 @@ git commit -m "feat(secrets): jev API key, sops-encrypted, one stringData key (#
 
 ### Task 3: Image recipe and build workflow (spec D4, D5, D6, D7)
 
-> **Amended after PR #361 review (pre-merge):** the Step 2–3 embedded blocks below are the
-> final committed content, and ten fixes went in after the first drafts: (1) the downloads
+> **Amended after PR #361 review (pre-merge):** the Step 2–3 embedded blocks below were the final
+> committed content as of #361, and ten fixes went in after the first drafts: (1) the downloads
 > keep their release asset names — `SHA256SUMS.txt` lists asset names, so renamed downloads
 > (`jev.tar.gz` / `model.zip`) would have failed `sha256sum -c` on every build, confirmed
 > against the live sums file 2026-12-06; (2) both greps must find their line — a release
@@ -290,10 +297,10 @@ Notes baked into the file on purpose: `libgomp1` is the usual OpenVINO runtime d
 > **Amended in review 2026-12-09 (the #377 review pass), and the block below is history.** The shipped
 > `.github/workflows/jev-image.yml` gained a fail-closed prune guard that this copy does not carry: it
 > reads main's manifest on its own into `MAIN_KEEP` — deliberately **not** the union `KEEP` a few lines
-> below, which cannot see main's read come back empty while the working tree's succeeds — and the step
-> exits 1 when main carries `apply/50-apps/jev/jev.yaml` but yields no digest. The two sentences below
-> ending "An empty keep-set is legitimate" are the rule that guard retired. **The workflow file is the
-> authority over this copy; do not write this block verbatim over it.**
+> above, which cannot see main's read come back empty while the working tree's succeeds — and the step
+> exits 1 when main carries `apply/50-apps/jev/jev.yaml` but yields no digest. The two sentences below,
+> of which the last begins "An empty keep-set is legitimate", are the rule that guard retired.
+> **The workflow file is the authority over this copy; do not write this block verbatim over it.**
 
 ```yaml
 name: jev image
@@ -584,7 +591,9 @@ Expected: build green; the digest printed. On the first run also verify, from th
 >   worried about does not apply.
 >
 > What this does **not** settle: that the process answers `/health` non-2xx until the model is loaded,
-> and that it enforces `JEV_API_KEY`. Those are Task 6's curls, and no offline check reaches them.
+> that it enforces `JEV_API_KEY`, and whether `/health`'s model-file SHA-256 is cached at load or
+> recomputed per request (the last is why the probes set `timeoutSeconds: 5` rather than the 1 s
+> default). Those are Task 6's curls, and no offline check reaches them.
 
 - [ ] **Step 6: Verify cleanup ran and kept the right things.** The GHCR package should now hold exactly the versions in the keep-set — and **post-#377 the keep-set is main's pin + the triggering commit's pin + the just-built digest, each closed over the index graph**, not "just the built one": the pre-#377 expectation this step was written with died the moment `jev.yaml` landed on `main` and the tree began naming a digest. Left unticked on purpose — it has not been re-verified since the tree started pinning, which is exactly what this step exists to check. Record this as the endpoint-shape verification for Review Focus 4.
 
@@ -823,8 +832,9 @@ git commit -m "feat(apps): jev deployment, digest-pinned, app-side bearer auth, 
 - [ ] **Step 1:** In order, because each falsifies a different claim:
 
 ```
-curl -s -o /dev/null -w '%{http_code}\n' https://jev.titan.arrieta.eu/health
-# expect 200 — app is up, /health public by design
+curl -s -o /dev/null -w '%{http_code} %{time_total}s\n' https://jev.titan.arrieta.eu/health
+# expect 200 — app is up, /health public by design; the time_total is what settles whether the
+# model SHA-256 is cached at load or recomputed per request (see Task 3 Step 5's not-settled list)
 curl -s -o /dev/null -w '%{http_code}\n' -X POST https://jev.titan.arrieta.eu/v1/systemone \
   -H 'Content-Type: application/json' \
   -d '{"model":"jev-latest","state":"test","questions":{"q":{"type":"noul","instructions":"Is this a test?"}}}'

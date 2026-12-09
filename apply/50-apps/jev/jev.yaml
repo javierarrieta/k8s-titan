@@ -98,8 +98,9 @@ spec:
           # SHA-256 of the model files, and nothing in the tree proves that hash is cached at load
           # rather than recomputed per request. If it is recomputed, every probe times out at 1 s
           # and the startup probe turns a healthy pod into a crash loop. 5 s is the sibling
-          # precedent (investing-agent.yaml sets 5 on its liveness) and is ample for a ~700 MB
-          # sha256 pass; Task 6's /health curl will show the real latency.
+          # precedent (investing-agent.yaml sets 5 on its liveness) and bounds a single ~700 MB
+          # sha256 pass with room, though nothing here measures it: Task 6 Step 1's /health curl
+          # records %{time_total}, which is the number that would settle it.
           startupProbe:
             httpGet: {path: /health, port: 8017}
             periodSeconds: 10

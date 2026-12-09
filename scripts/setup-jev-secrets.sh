@@ -33,7 +33,7 @@ if [ -f "$DEST" ]; then
   echo "is what you want. A changed Secret does not restart a pod that reads it via env (spec"
   echo "§2 D11 comment; llm.yaml records the trap), so the pod has to be restarted one way or the"
   echo "other: the Deployment carries reloader.stakater.com/auto (apply/50-apps/jev/jev.yaml) and"
-  echo "does it for you, and `kubectl -n apps rollout restart deploy/jev` is the manual fallback."
+  echo 'does it for you, and `kubectl -n apps rollout restart deploy/jev` is the manual fallback.'
   [ "${FORCE:-0}" = "1" ] || exit 1
 fi
 

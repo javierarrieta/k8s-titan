@@ -37,7 +37,7 @@ are build and reading order; `dependsOn` is what actually orders reconciles.
 | `20-infra` | cert-manager + the OVH DNS-01 webhook, Reflector, Reloader, the CloudNativePG operator, the read-only `k8s-reader` identity, **Traefik**, promtail + kube-state-metrics, the `local-path-retain` StorageClass |
 | `30-databases` | the shared Postgres `Cluster` and its daily `ScheduledBackup` |
 | `40-certificates` | the wildcard `Certificate`, plus two deliberate exceptions (below) |
-| `50-apps` | every app that passed the admission test: authentik, coder, open-webui, grafana, gatus, opencloud + collabora, mealie, sure, llm, investing-agent, searxng, and the two Home Assistant passthroughs |
+| `50-apps` | apps that passed the admission test (illustrative, not exhaustive): authentik, coder, open-webui, grafana, gatus, opencloud + collabora, mealie, sure, llm, investing-agent, searxng, jev, and the two Home Assistant passthroughs |
 | `60-tesla` | TeslaMate, its Fleet Telemetry intake, its own Grafana, and the streaming bridge |
 | `70-backup` | restic PV backups to casa's MinIO: per-namespace discovery, retention, integrity, RBAC |
 
