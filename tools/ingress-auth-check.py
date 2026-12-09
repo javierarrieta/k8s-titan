@@ -178,7 +178,11 @@ NOT_PROXY_GATED = {
                      "on every route but /health (spec 2026-12-06-jev-design.md D3, operator "
                      "decision 2026-12-06; apply/50-apps/jev/jev.yaml). The rejected alternative "
                      "was the llm-style edge forwardAuth, which would duplicate the same key "
-                     "into a second Secret and pod and leave jev unauthenticated behind a proxy.",
+                     "into a second Secret and pod and leave jev unauthenticated behind a proxy. "
+                     "That enforcement is read from upstream's README, not from its source, and "
+                     "spec 2026-12-06-jev-design.md §7 says so; no gate here can prove it. The "
+                     "proof is plan Task 6 Step 1's 401 on /v1/systemone, and until that curl is "
+                     "recorded this row is a quoted claim, not a measurement.",
 }
 
 # The `websecure` pin, asserted for the hosts whose admission story depends on it.
@@ -199,8 +203,9 @@ NOT_PROXY_GATED = {
 # exact defect this file exists to close.
 #
 # WHY ONLY THIRTEEN. The other apex hosts are unpinned today (coder, open-webui, opencloud, collabora,
-# mealie, and the two tesla protocol hosts whose paths have to answer for Tesla's own fetches) and each
-# needs its own cleartext decision, made on its own evidence. Demanding the pin everywhere would either
+# mealie, and the three tesla protocol hosts whose paths have to answer for Tesla's own fetches -
+# `tesla-wellknown`, `tesla-auth-callback` and `tesla-streaming`) and each needs its own cleartext
+# decision, made on its own evidence. Demanding the pin everywhere would either
 # fail on all of them or get widened into a skip list, and either outcome teaches the next person to
 # distrust the gate. bentopdf, vert-sh and gatus joined this set on 2026-11-06 rather than joining the
 # unpinned list above, because all three already pin websecure in git: a pin that is already there and

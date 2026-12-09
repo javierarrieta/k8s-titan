@@ -5,19 +5,31 @@
 # the bearer key is jev's own JEV_API_KEY, enforced by the app on every route but /health.
 # The gate exemption lives in tools/ingress-auth-check.py's NOT_PROXY_GATED, which cites
 # this file — "no middleware" on an apex host reads like an oversight without that row.
+# That enforcement is read from upstream's README, not from its source (spec §7 is explicit
+# about it), so it is a quoted claim until plan Task 6 Step 1 records the 401 on /v1/systemone.
 #
 # THE websecure PIN IS LOAD-BEARING: this Traefik runs no HTTP->HTTPS redirect and :80 is
 # published, so an unpinned router serves the bearer key in cleartext beside the HTTPS one
 # (spec D3/§5; same call llm and investing-agent made). Asserted by PIN_REQUIRED.
 #
-# ROTATION: changing the Secret does NOT restart this pod — env-from-secret is read once at
-# start. After a key rotation, `kubectl -n apps rollout restart deploy/jev` in the same
-# change (llm.yaml records the same trap).
+# ROTATION: env-from-secret is read once at container start, so editing jev-secrets does not by
+# itself reach a running pod. The reloader.stakater.com/auto annotation below is what closes that:
+# Reloader restarts the pod when the Secret changes. It works here for free because namespace
+# `apps` is Reloader's own release namespace (apply/20-infra/reloader/reloader.yaml:16, added by
+# the chart even with watchGlobally: false) — the same free pass searxng.yaml and
+# investing-agent.yaml record for workloads in `apps`. `kubectl -n apps rollout restart
+# deploy/jev` stays the manual fallback if Reloader is ever scoped out of `apps`.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: jev
   namespace: apps
+  # Reloader restarts the pod when jev-secrets changes. Needed and not decorative: a rotated
+  # JEV_API_KEY would otherwise sit unread in a running pod that reports Ready — the "healthy and
+  # broken look identical" class this repo keeps recording. `apps` is Reloader's own release
+  # namespace, so this needs no line in apply/20-infra/reloader/reloader.yaml's `namespaces:`.
+  annotations:
+    reloader.stakater.com/auto: "true"
   labels:
     app: jev
     app.kubernetes.io/name: jev
@@ -70,15 +82,27 @@ spec:
               containerPort: 8017
           # /health is unauthenticated by design (spec D9): readiness doubles as the
           # model-load gate — the process serves nothing until the model is in memory.
-          # Liveness gets a slow start and generous failure budget so a slow load is not
-          # a crash loop (Review Focus 2).
+          # Startup first so a slow load can never race liveness, the shape
+          # investing-agent.yaml:227-235 uses: liveness only begins once startup has succeeded
+          # once, so 30 x 10s = 300 s is the single load budget both probes agree on. They used
+          # to disagree — readiness tolerated 300 s while liveness killed at ~180 s, and with
+          # Recreate and one replica that is a crash loop, not a slow start (Review Focus 2).
+          #
+          # WHAT /health GIVES AWAY, ACCEPTED: it is reachable unauthenticated through the public
+          # host and reports the SHA-256 of the model files (spec §1). D9 does not force that —
+          # kubelet probes hit the pod IP and never traverse the Ingress, so the public reach
+          # comes from D3 (no middleware) plus path: /. Accepted because the key guards every
+          # inference route and the hashes disclose only which model build is running.
+          startupProbe:
+            httpGet: {path: /health, port: 8017}
+            periodSeconds: 10
+            failureThreshold: 30
           readinessProbe:
             httpGet: {path: /health, port: 8017}
             periodSeconds: 10
             failureThreshold: 30
           livenessProbe:
             httpGet: {path: /health, port: 8017}
-            initialDelaySeconds: 60
             periodSeconds: 30
             failureThreshold: 5
           # Spec D10 as amended 2026-12-06: no ResourceQuota exists in apps (measured),

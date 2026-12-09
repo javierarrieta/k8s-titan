@@ -531,7 +531,7 @@ git add -A && make check-ci
 git commit -m "ci(jev): image recipe and GHCR build+cleanup workflow (#360)"
 ```
 
-- [ ] **Step 5: First run — this is the test.** Needs the branch pushed (operator confirmation per AGENTS.md), then dispatch:
+- [x] **Step 5: First run — this is the test.** Needs the branch pushed (operator confirmation per AGENTS.md), then dispatch:
 
 ```
 gh workflow run jev-image.yml --ref <branch>
@@ -539,6 +539,28 @@ gh run watch
 ```
 
 Expected: build green; the digest printed. On the first run also verify, from the build log or a local `docker run --rm <image> ldd /opt/jev/jev`: the binary resolves against glibc and the layout `/opt/jev/jev` + `/opt/jev/model/` is right (spec §7 linkage item). If the tarball layout differs, fix the `COPY` paths in the same commit and re-run — the checksum step already guarantees the bytes are the release's.
+
+> **Settled 2026-12-08 by the PR #377 review loop, by measurement — and not by `docker run`, which was
+> never run.** What this step actually demanded was two facts: that the binary resolves against glibc,
+> and that the layout is `/opt/jev/jev` + `/opt/jev/model/`. Both were proven against the registry and
+> the release asset instead, with the registry HTTP API and `readelf`:
+>
+> - `sha256:84dd09a9ab0215ed70ca7bdd2b1a87d9af99a26c4e8c5a18e0803d48560da91a` resolves as an OCI index
+>   (HTTP 200); the tag `jevos-v5` resolves to that same digest; both index children are present; and
+>   the `linux/amd64` child's config plus all four layer blobs return HTTP 200, including the 629 MB
+>   model layer. So the digest is pullable and the prune did not break its children — unlike run
+>   `48012909835`, which is what `fec241e` repaired.
+> - The release asset `jev-linux-x64.tar.gz` (jevos-v5) unpacks to `jev/jev` plus bundled
+>   `libopenvino*.so` / `libtbb*.so`, so the Containerfile's `COPY --from=fetch /src/jev/` and the
+>   `ENTRYPOINT ["/opt/jev/jev"]` name a path that exists.
+> - `readelf -d` on that binary: `RUNPATH` is `$ORIGIN` (plus a build-machine path that resolves to
+>   nothing), and `NEEDED` is `libopenvino.so.2640` — bundled beside the binary, so `$ORIGIN` finds it
+>   — plus `libstdc++.so.6`, `libgcc_s.so.1`, `libc.so.6`, `libm.so.6`, `libpthread`/`libdl`.
+>   `debian:bookworm-slim`'s own layer carries `libstdc++.so.6` and `libgcc_s.so.1`, so the glibc
+>   linkage holds and the alpine-style failure the Containerfile worried about does not apply.
+>
+> What this does **not** settle: that the process answers `/health` once the model is loaded, and that
+> it enforces `JEV_API_KEY`. Those are Task 6's curls, and no offline check reaches them.
 
 - [ ] **Step 6: Verify cleanup ran and kept the right things.** The GHCR package should now hold exactly the versions in the keep-set (on the first run: just the built one, since the tree pins no digest yet). Record this as the endpoint-shape verification for Review Focus 4.
 
@@ -703,9 +725,12 @@ spec:
 > `sha256:84dd09a9ab0215ed70ca7bdd2b1a87d9af99a26c4e8c5a18e0803d48560da91a`, the index pushed by run
 > `48018730770` (2026-12-08, tag `jevos-v5`) — the repair run `fec241e` describes, not a digest
 > `48012909835` printed before the prune broke its children. The TDD step did what it claims: the gate
-> failed naming `apps/jev` before the two rows existed.
+> failed naming `apps/jev` before the two rows existed. (3) The redirect to `/tmp/jev-built.yaml` is
+> gone from the command below: `make ingress-auth` builds its own stream from every stage dir (see the
+> `ingress-auth` target in the Makefile) and reads no file, so the redirect was dead weight that read
+> like a consumed artifact — and it built one stage while the gate needs all of them.
 
-Run: `kubectl kustomize apply/50-apps > /tmp/jev-built.yaml && make ingress-auth`
+Run: `make ingress-auth`
 Expected: **FAIL** naming `apps/jev` — "no `router.middlewares` and no entry in NOT_PROXY_GATED". This failure is the TDD step: it proves the gate reads the new Ingress and that the exemption must be written, not assumed.
 
 - [x] **Step 4: Add the two gate rows** in `tools/ingress-auth-check.py`, citing each other (spec §5):
@@ -749,7 +774,8 @@ git commit -m "feat(apps): jev deployment, digest-pinned, app-side bearer auth, 
 
 - [ ] **Step 1:** Ask the operator to confirm pushing `docs/jev-design` (it already carries the spec commit `0ebf6de`) plus Tasks 2–4. One confirmation covers the branch push; the PR and the merge are each confirmed separately (AGENTS.md).
 - [ ] **Step 2:** Push, open the PR against `main`, watch CI (`Offline gate`, GitGuardian, and the new `jev image` workflow if its paths trigger). Report results plainly, including anything skipped.
-- [ ] **Step 3:** On operator confirmation, merge. Flux reconciles `50-apps`; watch `kubectl -n apps get kustomize,deploy,pod -l app=jev` (or the stage's reconciliation) until the pod is Ready.
+- [ ] **Step 3:** `make dry-run DRYRUN_CONTEXT=<admin context>` — operator-run, it needs an admin kubeconfig (the read-only `k8s-reader` identity is Forbidden for it, which was checked rather than assumed). AGENTS.md: this is the only check that asks the live API server, and core-type validation rules live there rather than in any vendored schema. A single rejected object holds the whole `apps` stage red — coder and authentik included — so this runs before the merge is confirmed, not after it.
+- [ ] **Step 4:** On operator confirmation, merge. Flux reconciles `50-apps`; watch `kubectl -n apps get kustomize,deploy,pod -l app=jev` (or the stage's reconciliation) until the pod is Ready.
 
 ### Task 6: Post-deploy proof and close (spec §6 step 4)
 
