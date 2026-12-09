@@ -14,11 +14,11 @@
 #
 # ROTATION: env-from-secret is read once at container start, so editing jev-secrets does not by
 # itself reach a running pod. The reloader.stakater.com/auto annotation below is what closes that:
-# Reloader restarts the pod when the Secret changes. It works here for free because namespace
-# `apps` is Reloader's own release namespace (apply/20-infra/reloader/reloader.yaml:16, added by
-# the chart even with watchGlobally: false) — the same free pass searxng.yaml and
-# investing-agent.yaml record for workloads in `apps`. `kubectl -n apps rollout restart
-# deploy/jev` stays the manual fallback if Reloader is ever scoped out of `apps`.
+# Reloader restarts the pod when the Secret changes. It works here for free: namespace `apps` is
+# Reloader's own release namespace (the HelmRelease at apply/20-infra/reloader/reloader.yaml:25,
+# added by the chart even with watchGlobally: false) — the same free pass searxng.yaml and
+# investing-agent.yaml record for workloads in `apps`. `kubectl -n apps rollout restart deploy/jev`
+# stays the manual fallback if Reloader is ever scoped out of `apps`.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -93,17 +93,27 @@ spec:
           # kubelet probes hit the pod IP and never traverse the Ingress, so the public reach
           # comes from D3 (no middleware) plus path: /. Accepted because the key guards every
           # inference route and the hashes disclose only which model build is running.
+          #
+          # timeoutSeconds: 5 ON ALL THREE, NOT THE 1 s DEFAULT: spec §1 says /health reports the
+          # SHA-256 of the model files, and nothing in the tree proves that hash is cached at load
+          # rather than recomputed per request. If it is recomputed, every probe times out at 1 s
+          # and the startup probe turns a healthy pod into a crash loop. 5 s is the sibling
+          # precedent (investing-agent.yaml sets 5 on its liveness) and is ample for a ~700 MB
+          # sha256 pass; Task 6's /health curl will show the real latency.
           startupProbe:
             httpGet: {path: /health, port: 8017}
             periodSeconds: 10
+            timeoutSeconds: 5
             failureThreshold: 30
           readinessProbe:
             httpGet: {path: /health, port: 8017}
             periodSeconds: 10
+            timeoutSeconds: 5
             failureThreshold: 30
           livenessProbe:
             httpGet: {path: /health, port: 8017}
             periodSeconds: 30
+            timeoutSeconds: 5
             failureThreshold: 5
           # Spec D10 as amended 2026-12-06: no ResourceQuota exists in apps (measured),
           # and the CPU pair is sized for ~1 request every few minutes, not for throughput.

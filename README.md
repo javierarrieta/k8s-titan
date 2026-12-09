@@ -57,9 +57,9 @@ thing.
 
 Twenty-four public hostnames across twenty-five `Ingress` objects: twenty-three built by this tree,
 plus the two the charts render themselves (below), and `tesla.titan…` is served by two of the
-built ones. The table is not that inventory — `bentopdf`, `vert`, `portfolio`, `uptime` and the two
-`techdelivery.es` hosts have no row here, and `kubectl get ingress -A` is the authority. "Gated"
-means a Traefik `forwardAuth` `Middleware` in the Ingress's own namespace; "open" means
+built ones. The table is not that inventory — `bentopdf`, `vert`, `portfolio`, `uptime`, `jev` and
+the two `techdelivery.es` hosts have no row here, and `kubectl get ingress -A` is the authority.
+"Gated" means a Traefik `forwardAuth` `Middleware` in the Ingress's own namespace; "open" means
 deliberately not proxy-gated and named with a citation in `tools/ingress-auth-check.py`'s
 `NOT_PROXY_GATED`.
 
