@@ -105,14 +105,39 @@ jobs:
           # Digests the tree names: at the triggering commit, and at origin/main. They
           # differ exactly when this run is part of a pin-move PR, and both must survive.
           # origin/main is the cached ref - the checkout has it; no fetch needed.
-          # `|| true` guards the PIPELINE, not the reads: until the follow-up PR lands
-          # there is no jev.yaml anywhere, the reads print nothing, and grep exits 1 on no
-          # match — under pipefail that fails the assignment and kills the step before a
-          # single line prints (run 47683774966, first run on main, 2026-12-06). An empty
-          # keep-set is legitimate: the just-built digest is then the only thing to keep.
+          # `|| true` guards the PIPELINE, not the reads: the reads can print nothing, and
+          # grep exits 1 on no match - under pipefail that fails the assignment and kills
+          # the step before a single line prints (run 47683774966, first run on main,
+          # 2026-12-06). Printing nothing is still legitimate in one case: before #377
+          # landed, main carried no jev.yaml at all. Once it does, the guard below treats
+          # an empty read as a broken read rather than as an empty keep-set.
           KEEP=$( { git show "origin/main:apply/50-apps/jev/jev.yaml" 2>/dev/null || true; \
                     cat apply/50-apps/jev/jev.yaml 2>/dev/null || true; } \
                   | grep -oE 'sha256:[0-9a-f]{64}' | sort -u || true )
+          # FAIL CLOSED WHEN MAIN CARRIES THE MANIFEST BUT YIELDS NO DIGEST. The empty-read
+          # fallback above was written for the era before apply/50-apps/jev/jev.yaml existed on
+          # main, when "the tree pins nothing yet" was simply true. It is not true any more: main
+          # names the digest this package exists to serve, so a main read that comes back empty
+          # now means the read broke - a pin line edited out - and pruning on it deletes the digest
+          # the live cluster runs, unrecoverably. That is the #369 failure class D6 exists to
+          # prevent, and the KEEP_FILE backstop further down cannot catch it because JUST_BUILT is
+          # appended before that check, so the keep-set is never empty.
+          # GATE ON MAIN'S READ ALONE, NOT ON THE UNION ABOVE. KEEP is the union of main's read and
+          # the working tree's, so testing the union cannot see main's read come back empty while
+          # the working tree's succeeds; the keep-set would then carry the branch's pin and prune
+          # main's, which is the live digest. MAIN_KEEP is main's read by itself for that reason.
+          # WHAT THIS GUARD DOES NOT COVER, because a guard is the sort of thing a reader assumes is
+          # total: if origin/main does not resolve at all, or the manifest has been renamed off this
+          # path, `git cat-file -e` fails, the condition short-circuits to silence, and the old
+          # behaviour stands. Both of those rest on the claim above that the checkout carries
+          # origin/main - a claim about actions/checkout, not about this file. And when main
+          # genuinely carries no manifest the guard stays silent on purpose, which is what a
+          # pre-#377 dispatch still needs.
+          MAIN_KEEP=$(git show "origin/main:apply/50-apps/jev/jev.yaml" 2>/dev/null | grep -oE 'sha256:[0-9a-f]{64}' | sort -u || true)
+          if git cat-file -e "origin/main:apply/50-apps/jev/jev.yaml" 2>/dev/null && [ -z "$MAIN_KEEP" ]; then
+            echo "FAIL: origin/main carries apply/50-apps/jev/jev.yaml but no digest was read from it - refusing to prune anything. Check that main's manifest still carries image: ghcr.io/...@sha256:<64 hex>; if jev is being decommissioned, delete this workflow in the same change."
+            exit 1
+          fi
           # printf on one line: a literal continuation line inside a run: | block would
           # start at column 0 and end the block scalar (this is how the first draft broke).
           KEEP="$(printf '%s\n%s' "$KEEP" "$JUST_BUILT")"

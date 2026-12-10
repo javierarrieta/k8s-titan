@@ -30,8 +30,10 @@ export SOPS_AGE_KEY_FILE="$KEY"
 if [ -f "$DEST" ]; then
   echo "FAIL: $DEST already exists and would be replaced with a NEW key."
   echo "Consumers holding the old key would start getting 401. Re-run with FORCE=1 if that"
-  echo "is what you want, and restart the jev pod in the same change: a changed Secret does"
-  echo "not restart a pod that reads it via env (spec §2 D11 comment; llm.yaml records the trap)."
+  echo "is what you want. A changed Secret does not restart a pod that reads it via env (spec"
+  echo "§2 D11 comment; llm.yaml records the trap), so the pod has to be restarted one way or the"
+  echo "other: the Deployment carries reloader.stakater.com/auto (apply/50-apps/jev/jev.yaml) and"
+  echo 'does it for you, and `kubectl -n apps rollout restart deploy/jev` is the manual fallback.'
   [ "${FORCE:-0}" = "1" ] || exit 1
 fi
 

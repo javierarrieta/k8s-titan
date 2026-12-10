@@ -69,6 +69,13 @@ Things the spec implies but no single task's test exercises — each is pinned t
 
 - [ ] **Step 1: Write the minting script.** Model: `scripts/setup-mealie-secrets.sh` — same skeleton (bash, `set -euo pipefail`, trap-cleaned staging, nothing prints a value, fingerprint instead), one value instead of three, no template. Full content:
 
+> **Amended in review 2026-12-09 (the #377 review pass), and the block below is history.** The shipped
+> `scripts/setup-jev-secrets.sh` no longer tells the operator that a manual restart is THE rotation
+> step: the Deployment gained `reloader.stakater.com/auto` in review, so the refuse-to-clobber message
+> now names Reloader as the automatic path and demotes `kubectl -n apps rollout restart deploy/jev`
+> to the fallback. **The script file is the authority over this copy; do not write this block verbatim
+> over it.**
+
 ```bash
 #!/usr/bin/env bash
 # Mint jev's API key and write it to apply/10-secrets/jev-secrets.yaml.
@@ -176,8 +183,8 @@ git commit -m "feat(secrets): jev API key, sops-encrypted, one stringData key (#
 
 ### Task 3: Image recipe and build workflow (spec D4, D5, D6, D7)
 
-> **Amended after PR #361 review (pre-merge):** the Step 2–3 embedded blocks below are the
-> final committed content, and ten fixes went in after the first drafts: (1) the downloads
+> **Amended after PR #361 review (pre-merge):** the Step 2–3 embedded blocks below were the final
+> committed content as of #361, and ten fixes went in after the first drafts: (1) the downloads
 > keep their release asset names — `SHA256SUMS.txt` lists asset names, so renamed downloads
 > (`jev.tar.gz` / `model.zip`) would have failed `sha256sum -c` on every build, confirmed
 > against the live sums file 2026-12-06; (2) both greps must find their line — a release
@@ -229,9 +236,9 @@ git commit -m "feat(secrets): jev API key, sops-encrypted, one stringData key (#
 - Produces: image `ghcr.io/javierarrieta/k8s-titan/jev:<version>` in GHCR; the workflow prints `digest=sha256:...` — Task 4 pins exactly that digest.
 - Consumes: nothing from Tasks 1–2.
 
-- [ ] **Step 1: Pin the inputs.** Upstream latest release as of 2026-12-06 is `jevos-v5` (assets `jev-linux-x64.tar.gz`, `jevos-v5-openvino-int8.zip`, `SHA256SUMS.txt`). **Refinement of spec §7:** take the model from the release zip, not the HF repo — same model, but the release publishes `SHA256SUMS.txt`, so the checksum verification has an official source and one tag pins binary and model together. Record this refinement in the commit message.
+- [x] **Step 1: Pin the inputs.** Upstream latest release as of 2026-12-06 is `jevos-v5` (assets `jev-linux-x64.tar.gz`, `jevos-v5-openvino-int8.zip`, `SHA256SUMS.txt`). **Refinement of spec §7:** take the model from the release zip, not the HF repo — same model, but the release publishes `SHA256SUMS.txt`, so the checksum verification has an official source and one tag pins binary and model together. Record this refinement in the commit message.
 
-- [ ] **Step 2: Write the Containerfile.** Full content (base choice and tarball layout are verified in Step 5, not assumed):
+- [x] **Step 2: Write the Containerfile.** Full content (base choice and tarball layout are verified in Step 5, not assumed):
 
 ```dockerfile
 # jev (jevos) decision API - recipe for apply/50-apps/jev/jev.yaml.
@@ -285,7 +292,15 @@ ENTRYPOINT ["/opt/jev/jev"]
 
 Notes baked into the file on purpose: `libgomp1` is the usual OpenVINO runtime dep — the first build's probe step (§7 linkage) is where a wrong guess surfaces; the unzip is `unzip` in the fetch stage only, so the final image carries no unpacking tools; the model zip's own top-level `model/` directory lands at `/src/unzipped/model` (README: "unzips to a `model/` directory"); the binary path `/opt/jev/jev` assumes the tarball's `jev/` directory layout from the README quickstart — Step 5 verifies. One `ARG JEV_VERSION`, declared once: repeating it without a default after the first RUN silently resets the value to empty and the download URLs come out broken.
 
-- [ ] **Step 3: Write the workflow.** Full content — build, digest output, then the D7 cleanup job with the keep-set read from the tree:
+- [x] **Step 3: Write the workflow.** Full content — build, digest output, then the D7 cleanup job with the keep-set read from the tree:
+
+> **Amended in review 2026-12-09 (the #377 review pass), and the block below is history.** The shipped
+> `.github/workflows/jev-image.yml` gained a fail-closed prune guard that this copy does not carry: it
+> reads main's manifest on its own into `MAIN_KEEP` — deliberately **not** the union `KEEP` a few lines
+> above, which cannot see main's read come back empty while the working tree's succeeds — and the step
+> exits 1 when main carries `apply/50-apps/jev/jev.yaml` but yields no digest. The two sentences below,
+> of which the last begins "An empty keep-set is legitimate", are the rule that guard retired.
+> **The workflow file is the authority over this copy; do not write this block verbatim over it.**
 
 ```yaml
 name: jev image
@@ -524,14 +539,17 @@ jobs:
 
 Two of the three first-run questions (Review Focus 4) are now answered by measurement, not assumption (2026-12-06, probe runs 47685638902, 47685814394, 47685958131): the `users/<owner>/packages` endpoint shape is right for a user-namespace image **but only for a classic PAT** — `GITHUB_TOKEN` gets HTTP 400 there, 404 on the repo-linked listing, and cannot DELETE at all because ghcr.io's registry API refuses manifest deletion with 405 UNSUPPORTED. That is amendment (7): repo secret `GHCR_TOKEN`. The third question — the digest field name in the version metadata — was answered by the round 6 probe (run 47699169643) and is fix (9): the payload has no `package_version` key, `.name` **is** the manifest digest (the REST schema marks it required, and the documented `container_metadata.config.digest` never existed here), and the tags live at `.metadata.container.tags`. The TSV now carries id, `.name`, tags — and the loop fails loudly on an empty digest, so a future payload-shape change cannot silently degrade back into keep-everything.
 
-- [ ] **Step 4: Commit.**
+- [x] **Step 4: Commit.**
 
 ```bash
 git add -A && make check-ci
 git commit -m "ci(jev): image recipe and GHCR build+cleanup workflow (#360)"
 ```
 
-- [ ] **Step 5: First run — this is the test.** Needs the branch pushed (operator confirmation per AGENTS.md), then dispatch:
+> Steps 1–4 above were executed when the recipe and the workflow were written and the image first
+> built; they are ticked on the evidence recorded at Step 5, not on a fresh measurement.
+
+- [x] **Step 5: First run — this is the test.** Needs the branch pushed (operator confirmation per AGENTS.md), then dispatch:
 
 ```
 gh workflow run jev-image.yml --ref <branch>
@@ -540,7 +558,44 @@ gh run watch
 
 Expected: build green; the digest printed. On the first run also verify, from the build log or a local `docker run --rm <image> ldd /opt/jev/jev`: the binary resolves against glibc and the layout `/opt/jev/jev` + `/opt/jev/model/` is right (spec §7 linkage item). If the tarball layout differs, fix the `COPY` paths in the same commit and re-run — the checksum step already guarantees the bytes are the release's.
 
-- [ ] **Step 6: Verify cleanup ran and kept the right things.** The GHCR package should now hold exactly the versions in the keep-set (on the first run: just the built one, since the tree pins no digest yet). Record this as the endpoint-shape verification for Review Focus 4.
+> **Settled 2026-12-08 by the PR #377 review loop, by measurement — and not by `docker run`, which was
+> never run.** What this step actually demanded was two facts: that the binary resolves against glibc,
+> and that the layout is `/opt/jev/jev` + `/opt/jev/model/`. Both were proven against the registry and
+> the release assets instead, with the registry HTTP API, `readelf`, and a zip central-directory read:
+>
+> - `sha256:84dd09a9ab0215ed70ca7bdd2b1a87d9af99a26c4e8c5a18e0803d48560da91a` resolves as an OCI index
+>   (HTTP 200); the tag `jevos-v5` resolves to that same digest; both index children are present; and
+>   the `linux/amd64` child's config plus all four layer blobs return HTTP 200, including the 629 MB
+>   model layer. So the prune did not break its children — unlike run `48012909835`, which is what
+>   `fec241e` repaired.
+> - **And a kubelet can pull it, which is the check that actually matters.** Those 200s were taken with
+>   a scoped token and only prove the objects exist for the credential used. Re-run through the
+>   standard anonymous GHCR token exchange with no credential at all, the index and the 629 MB layer
+>   blob both return 200 — the same result as the production control
+>   `ghcr.io/javierarrieta/portfolio-prism/frontend:v0.1.0-M7`, which likewise has no
+>   `imagePullSecrets` anywhere in this tree. So spec §4's "the image is public" holds and the pod
+>   needs no pull secret.
+> - The release asset `jev-linux-x64.tar.gz` (jevos-v5) unpacks to `jev/jev` plus bundled
+>   `libopenvino*.so` / `libtbb*.so`, so the Containerfile's `COPY --from=fetch /src/jev/` and the
+>   `ENTRYPOINT ["/opt/jev/jev"]` name a path that exists.
+> - The model asset's own central directory — read over an HTTP range request, without downloading the
+>   630 MB — lists exactly `model/`, `model/model.json`, `model/openvino_model.bin`,
+>   `model/openvino_model.xml`, `model/tokenizer.gguf`, `model/tokenizer.json`. So `unzip -d unzipped`
+>   followed by `COPY --from=fetch /src/unzipped/model/` really does land `/opt/jev/model/` holding
+>   the three files spec §1 names.
+> - `readelf -d` on that binary: `RUNPATH` is `$ORIGIN` (plus a build-machine path that resolves to
+>   nothing), and `NEEDED` is `libopenvino.so.2640` — bundled beside the binary, so `$ORIGIN` finds it
+>   — plus `libstdc++.so.6`, `libgcc_s.so.1`, `libc.so.6`, `libm.so.6`, `libpthread`/`libdl`.
+>   `debian:bookworm-slim` was pulled and its layer's file list grepped: it carries `libstdc++.so.6`
+>   and `libgcc_s.so.1`, so the glibc linkage holds and the alpine-style failure the Containerfile
+>   worried about does not apply.
+>
+> What this does **not** settle: that the process answers `/health` non-2xx until the model is loaded,
+> that it enforces `JEV_API_KEY`, and whether `/health`'s model-file SHA-256 is cached at load or
+> recomputed per request (the last is why the probes set `timeoutSeconds: 5` rather than the 1 s
+> default). Those are Task 6's curls, and no offline check reaches them.
+
+- [ ] **Step 6: Verify cleanup ran and kept the right things.** The GHCR package should now hold exactly the versions in the keep-set — and **post-#377 the keep-set is main's pin + the triggering commit's pin + the just-built digest, each closed over the index graph**, not "just the built one": the pre-#377 expectation this step was written with died the moment `jev.yaml` landed on `main` and the tree began naming a digest. Left unticked on purpose — it has not been re-verified since the tree started pinning, which is exactly what this step exists to check. Record this as the endpoint-shape verification for Review Focus 4.
 
 ---
 
@@ -555,7 +610,7 @@ Expected: build green; the digest printed. On the first run also verify, from th
 - Consumes: `jev-secrets`/`JEV_API_KEY` (Task 2); the digest from Task 3 Step 5; `QUOTA_HEADROOM_OK`/`NODE_THREADS` (Task 1).
 - Produces: the deployed host; Task 6 verifies it.
 
-- [ ] **Step 1: Write `apply/50-apps/jev/jev.yaml`.** Replace `<DIGEST-FROM-TASK-3>` with the digest Task 3 printed — this is execution data, not a placeholder to ship; the manifest never merges with angle brackets in it. Full content:
+- [x] **Step 1: Write `apply/50-apps/jev/jev.yaml`.** Replace `<DIGEST-FROM-TASK-3>` with the digest Task 3 printed — this is execution data, not a placeholder to ship; the manifest never merges with angle brackets in it. Full content:
 
 ```yaml
 # jev.titan.arrieta.eu — jev (jevos), the CPU-only yes/no decision API.
@@ -690,16 +745,39 @@ spec:
       secretName: titan-tls
 ```
 
+> **Amended in review 2026-12-09 (the #377 review pass); the block above is the manifest as first
+> written.** Three behaviour-bearing deltas landed against the shipped file: (1) the Deployment carries
+> `reloader.stakater.com/auto: "true"`, so a rotated `JEV_API_KEY` reaches the pod by itself and the
+> header's rotation note names Reloader rather than a manual `kubectl rollout restart`; (2) a
+> `startupProbe` on `/health` makes 300 s the single model-load budget and liveness lost its
+> `initialDelaySeconds`, because the old pair disagreed (readiness 300 s, liveness ~180 s) and with
+> `Recreate` and one replica that is a crash loop; all three probes carry `timeoutSeconds: 5` rather
+> than the 1 s default. (3) The header marks the app-side bearer enforcement as a claim read from
+> upstream's README, owed to Task 6 Step 1's 401. **`apply/50-apps/jev/jev.yaml` is the authority over
+> this copy.**
+
 `readOnlyRootFilesystem: true` is safe by construction: the model is read-only in the image, and the only writable state is the in-process cache (spec §1) — nothing writes to disk. If the first boot proves otherwise (a temp-dir demand), add an `emptyDir` at `/tmp`, do not drop the flag.
 
-- [ ] **Step 2: List the manifest.** In `apply/50-apps/kustomization.yaml`, add `jev/jev.yaml` under `resources:` with a one-line comment in the file's existing voice.
+- [x] **Step 2: List the manifest.** In `apply/50-apps/kustomization.yaml`, add `jev/jev.yaml` under `resources:` with a one-line comment in the file's existing voice.
 
-- [ ] **Step 3: Watch the gate fail, then fix it.** Build first:
+- [x] **Step 3: Watch the gate fail, then fix it.** Build first:
 
-Run: `kubectl kustomize apply/50-apps > /tmp/jev-built.yaml && make ingress-auth-check`
+> **Executed 2026-12-08, two corrections to this task as written.** (1) The target is `make ingress-auth`,
+> not `make ingress-auth-check` — there is no `-check` suffix on that target in the Makefile (the file
+> is `tools/ingress-auth-check.py`, the target is `ingress-auth`). Both commands in Steps 3 and 5 below
+> are corrected so the next executor does not run a target that does not exist. (2) The pin is
+> `sha256:84dd09a9ab0215ed70ca7bdd2b1a87d9af99a26c4e8c5a18e0803d48560da91a`, the index pushed by run
+> `48018730770` (2026-12-08, tag `jevos-v5`) — the repair run `fec241e` describes, not a digest
+> `48012909835` printed before the prune broke its children. The TDD step did what it claims: the gate
+> failed naming `apps/jev` before the two rows existed. (3) The redirect to `/tmp/jev-built.yaml` is
+> gone from the command below: `make ingress-auth` builds its own stream from every stage dir (see the
+> `ingress-auth` target in the Makefile) and reads no file, so the redirect was dead weight that read
+> like a consumed artifact — and it built one stage while the gate needs all of them.
+
+Run: `make ingress-auth`
 Expected: **FAIL** naming `apps/jev` — "no `router.middlewares` and no entry in NOT_PROXY_GATED". This failure is the TDD step: it proves the gate reads the new Ingress and that the exemption must be written, not assumed.
 
-- [ ] **Step 4: Add the two gate rows** in `tools/ingress-auth-check.py`, citing each other (spec §5):
+- [x] **Step 4: Add the two gate rows** in `tools/ingress-auth-check.py`, citing each other (spec §5):
 
 In `NOT_PROXY_GATED`:
 
@@ -711,20 +789,25 @@ In `NOT_PROXY_GATED`:
                      "into a second Secret and pod and leave jev unauthenticated behind a proxy.",
 ```
 
+> The shipped row in `tools/ingress-auth-check.py` continues past this copy with the proof-owed
+> sentences added in review (the enforcement is read from upstream's README, not its source, and the
+> 401 in Task 6 Step 1 is the proof). That file is the authority.
+
 In `PIN_REQUIRED`:
 
 ```python
     ("apps", "jev"): "its NOT_PROXY_GATED row makes the bearer key the gate; the cluster runs no "
                      "HTTP->HTTPS redirect, so an unpinned router serves the key in cleartext on "
-                     ":80 (spec 2026-12-06-jev-design.md D3; same call llm and investing-agent made)",
+                     ":80 (spec 2026-12-06-jev-design.md D3; same call llm and investing-agent made) "
+                     "(apply/50-apps/jev/jev.yaml)",
 ```
 
-- [ ] **Step 5: Gates green.**
+- [x] **Step 5: Gates green.**
 
-Run: `make ingress-auth-check && make kustomize-listing && make secret-refs && make namespace-check && make check-ci`
-Expected: all pass. `secret-refs` now sees the `jev-secrets` consumer and the Task 2 Secret — the pair resolves. `ingress-auth-check` passes with both rows.
+Run: `make ingress-auth && make kustomize-listing && make secret-refs && make namespace-check && make check-ci`
+Expected: all pass. `secret-refs` now sees the `jev-secrets` consumer and the Task 2 Secret — the pair resolves. `ingress-auth` passes with both rows.
 
-- [ ] **Step 6: Commit** (one commit: manifests + listing + gate rows together, so no commit on the branch has a red gate):
+- [x] **Step 6: Commit** (one commit: manifests + listing + gate rows together, so no commit on the branch has a red gate):
 
 ```bash
 git add -A && make check-ci
@@ -739,7 +822,8 @@ git commit -m "feat(apps): jev deployment, digest-pinned, app-side bearer auth, 
 
 - [ ] **Step 1:** Ask the operator to confirm pushing `docs/jev-design` (it already carries the spec commit `0ebf6de`) plus Tasks 2–4. One confirmation covers the branch push; the PR and the merge are each confirmed separately (AGENTS.md).
 - [ ] **Step 2:** Push, open the PR against `main`, watch CI (`Offline gate`, GitGuardian, and the new `jev image` workflow if its paths trigger). Report results plainly, including anything skipped.
-- [ ] **Step 3:** On operator confirmation, merge. Flux reconciles `50-apps`; watch `kubectl -n apps get kustomize,deploy,pod -l app=jev` (or the stage's reconciliation) until the pod is Ready.
+- [ ] **Step 3:** `make dry-run DRYRUN_CONTEXT=<admin context>` — operator-run, it needs an admin kubeconfig (the read-only `k8s-reader` identity is Forbidden for it, which was checked rather than assumed). AGENTS.md: this is the only check that asks the live API server, and core-type validation rules live there rather than in any vendored schema. A single rejected object holds the whole `apps` stage red — coder and authentik included — so this runs before the merge is confirmed, not after it.
+- [ ] **Step 4:** On operator confirmation, merge. Flux reconciles `50-apps`; watch `kubectl -n apps get kustomize,deploy,pod -l app=jev` (or the stage's reconciliation) until the pod is Ready.
 
 ### Task 6: Post-deploy proof and close (spec §6 step 4)
 
@@ -748,8 +832,9 @@ git commit -m "feat(apps): jev deployment, digest-pinned, app-side bearer auth, 
 - [ ] **Step 1:** In order, because each falsifies a different claim:
 
 ```
-curl -s -o /dev/null -w '%{http_code}\n' https://jev.titan.arrieta.eu/health
-# expect 200 — app is up, /health public by design
+curl -s -o /dev/null -w '%{http_code} %{time_total}s\n' https://jev.titan.arrieta.eu/health
+# expect 200 — app is up, /health public by design; the time_total is what settles whether the
+# model SHA-256 is cached at load or recomputed per request (see Task 3 Step 5's not-settled list)
 curl -s -o /dev/null -w '%{http_code}\n' -X POST https://jev.titan.arrieta.eu/v1/systemone \
   -H 'Content-Type: application/json' \
   -d '{"model":"jev-latest","state":"test","questions":{"q":{"type":"noul","instructions":"Is this a test?"}}}'
