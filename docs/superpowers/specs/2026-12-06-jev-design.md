@@ -146,7 +146,8 @@ are open and each is assigned a step above rather than smoothed over:
 - ~~**The release binary's libc linkage.**~~ — **resolved 2026-12-09**: the release tarball's `jev`
   was read with `readelf` — `NEEDED` satisfied by `debian:bookworm-slim`'s own layer, `RUNPATH`
   `$ORIGIN` — so the base is correct by measurement, not by the `ldd` step the `Containerfile`
-  comment claims exists. That comment is still wrong and is the deferred follow-up #377 records.
+  comment claimed exists. That comment asserted a workflow step which does not exist and has
+  since been rewritten to name `readelf` as the method actually used.
 - ~~**`JEV_API_KEY` behaviour read from the README, not the source**~~ — **measured 2026-12-10**:
   `POST /v1/systemone` with no key returns 401, with a deliberately wrong key also 401, and with
   the real key 200 plus a probability in `answers`. The negative control matters — it proves the
