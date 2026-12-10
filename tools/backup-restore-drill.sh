@@ -51,12 +51,17 @@ set -euo pipefail
 # visible in review; it also means the drill cannot quietly pass on a newer restic than the
 # one production uses.
 #
-# THAT GUARANTEE IS A DISCIPLINE, NOT A CHECK, and it has already failed once. Nothing in
-# `make check` compares this line to the files it quotes, and housekeeping moved to 0.20.0 on
-# 2026-11-22 while this line and the runner stayed on 0.19.1: for sixteen days the repository
-# was being written by one restic and pruned by another, and the comment above still read as
-# though one image was in play. #359 closed the runner half on 2026-12-08; this closes the
-# rest. When any of the three moves, re-read all three -- the parse below is what makes that
+# THAT GUARANTEE WAS A DISCIPLINE, NOT A CHECK, and it has already failed once. Housekeeping
+# moved to 0.20.0 on 2026-11-22 while this line and the runner stayed on 0.19.1: for sixteen
+# days the repository was being written by one restic and pruned by another, and the comment
+# above still read as though one image was in play. #359 closed the runner half on 2026-12-08;
+# this closes the rest. It is a check now (#370, 58f1c28): check_restic_pins in
+# tools/backup-coverage-check.py compares every restic/restic reference in these three files --
+# tag AND digest, every occurrence, five of them in the runner -- and refuses to pass having
+# found no pins; it runs in `make check` via backup-coverage. Its honest limit is the standing
+# one for the tree gates: it compares the DECLARED strings at proposal time, not what the
+# cluster actually runs, and a restic pin in a file outside the three is invisible to it.
+# When any of the three moves, re-read all three -- the parse below is what makes that
 # safe to do, and it is re-verified against restic's source at the pinned tag.
 RESTIC_IMAGE="restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a"
 
