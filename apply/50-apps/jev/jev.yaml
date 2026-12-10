@@ -70,7 +70,16 @@ spec:
           # --threads 2, NOT the all-logical-CPUs default: single-node cluster, CPU is
           # shared with everything else, and traffic is ~1 request every few minutes
           # (spec D8 as amended 2026-12-06; matches the CPU limit below — Review Focus 5).
-          args: ["serve", "--host", "0.0.0.0", "--port", "8017", "--threads", "2", "--model-dir", "/opt/jev/model"]
+          # --warmup 0, NOT the 384 default. While there is nothing to do the process runs
+          # throwaway prompts for lengths 1..384, building and keeping a kernel per shape.
+          # Measured on this node 2026-12-10 with zero requests: 2 cores pinned continuously
+          # and memory climbing ~270 MB/min, so it OOMKilled the 2Gi limit about 5 min after
+          # /health reported ready, and every restart re-warmed from 1 into the same death.
+          # Upstream feder-cr/jev#46 is that report and `--warmup 0` is its remedy; here it
+          # measured 1m CPU and 565Mi flat over 60 s. Warming buys first-request latency this
+          # service does not need (~1 request every few minutes) and costs a core cap it has
+          # no traffic to spend on. Do not "simplify" the arg away as noise.
+          args: ["serve", "--host", "0.0.0.0", "--port", "8017", "--threads", "2", "--model-dir", "/opt/jev/model", "--warmup", "0"]
           env:
             - name: JEV_API_KEY
               valueFrom:

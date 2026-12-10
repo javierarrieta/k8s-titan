@@ -671,6 +671,9 @@ spec:
           # --threads 2, NOT the all-logical-CPUs default: single-node cluster, CPU is
           # shared with everything else, and traffic is ~1 request every few minutes
           # (spec D8 as amended 2026-12-06; matches the CPU limit below — Review Focus 5).
+          # NOTE 2026-12-10: the shipped manifest gained `--warmup 0` after this copy was written.
+          # The idle warm-up OOMKilled the pod ~5 min after readiness (upstream feder-cr/jev#46);
+          # see Task 6 Step 3. **apply/50-apps/jev/jev.yaml is the authority over this copy.**
           args: ["serve", "--host", "0.0.0.0", "--port", "8017", "--threads", "2", "--model-dir", "/opt/jev/model"]
           env:
             - name: JEV_API_KEY
@@ -820,16 +823,16 @@ git commit -m "feat(apps): jev deployment, digest-pinned, app-side bearer auth, 
 
 **Files:** none.
 
-- [ ] **Step 1:** Ask the operator to confirm pushing `docs/jev-design` (it already carries the spec commit `0ebf6de`) plus Tasks 2–4. One confirmation covers the branch push; the PR and the merge are each confirmed separately (AGENTS.md).
-- [ ] **Step 2:** Push, open the PR against `main`, watch CI (`Offline gate`, GitGuardian, and the new `jev image` workflow if its paths trigger). Report results plainly, including anything skipped.
-- [ ] **Step 3:** `make dry-run DRYRUN_CONTEXT=<admin context>` — operator-run, it needs an admin kubeconfig (the read-only `k8s-reader` identity is Forbidden for it, which was checked rather than assumed). AGENTS.md: this is the only check that asks the live API server, and core-type validation rules live there rather than in any vendored schema. A single rejected object holds the whole `apps` stage red — coder and authentik included — so this runs before the merge is confirmed, not after it.
-- [ ] **Step 4:** On operator confirmation, merge. Flux reconciles `50-apps`; watch `kubectl -n apps get kustomize,deploy,pod -l app=jev` (or the stage's reconciliation) until the pod is Ready.
+- [x] **Step 1:** Ask the operator to confirm pushing `docs/jev-design` (it already carries the spec commit `0ebf6de`) plus Tasks 2–4. One confirmation covers the branch push; the PR and the merge are each confirmed separately (AGENTS.md). *Done 2026-12-10 — the work landed as `feat/jev-deployment` / PR #377 off `main`, not `docs/jev-design`; the branch naming drifted, the confirmations did not.*
+- [x] **Step 2:** Push, open the PR against `main`, watch CI (`Offline gate`, GitGuardian, and the new `jev image` workflow if its paths trigger). Report results plainly, including anything skipped. *Done 2026-12-10: #377, all four checks green on the merge commit. `jev image` did trigger — the squash commit touched `jev-image.yml`, which is in that workflow's own paths filter — and its prune kept the pinned digest, the first live run of the fail-closed guard.*
+- [ ] **Step 3:** ⚠️ **SKIPPED — merged without it, and it is still owed on the next change.** `make dry-run DRYRUN_CONTEXT=<admin context>` — operator-run, it needs an admin kubeconfig (the read-only `k8s-reader` identity is Forbidden for it, which was checked rather than assumed). AGENTS.md: this is the only check that asks the live API server, and core-type validation rules live there rather than in any vendored schema. A single rejected object holds the whole `apps` stage red — coder and authentik included — so this runs before the merge is confirmed, not after it. *Left unticked on purpose: the merge was confirmed without it. The server-side apply did succeed, so nothing was held red, but that is outcome and not evidence — and the dry-run could not have caught the OOM that Task 6 Step 3 found anyway. It validates manifests against the API server, not a pod's runtime trajectory.*
+- [x] **Step 4:** On operator confirmation, merge. Flux reconciles `50-apps`; watch `kubectl -n apps get kustomize,deploy,pod -l app=jev` (or the stage's reconciliation) until the pod is Ready. *Done 2026-12-10: merged as `b4723c1`; stage `apps` reported `Applied revision main@sha1:b4723c1` and the pod went Ready in ~34 s (image pull 33.6 s, 685 MB). The pod later OOMKilled repeatedly — see Task 6 Step 3 — so "Ready" here proved the apply, not the sizing.*
 
 ### Task 6: Post-deploy proof and close (spec §6 step 4)
 
 **Files:** none committed. Possibly one small fix commit if a proof fails.
 
-- [ ] **Step 1:** In order, because each falsifies a different claim:
+- [x] **Step 1:** In order, because each falsifies a different claim. *Measured 2026-12-10, all four:*
 
 ```
 curl -s -o /dev/null -w '%{http_code} %{time_total}s\n' https://jev.titan.arrieta.eu/health
@@ -843,7 +846,14 @@ curl -s -o /dev/null -w '%{http_code}\n' http://jev.titan.arrieta.eu/health
 # expect connection refused / no route — proves the websecure pin took
 ```
 
-- [ ] **Step 2:** With the key (fetched by the operator, never pasted into chat or a log):
+> **Result (2026-12-10, operator-run and agent-witnessed):** `200` on `/health` in **48 ms** ·
+> `401` with no key · `404` on cleartext `:80` (Traefik has no router there, so the `websecure` pin
+> holds — a 404 from Traefik *is* the no-route answer, not a failure) · `200` + probability with
+> the key. Two things this settled that the PR had listed as unproven: the kubelet pulls the digest
+> anonymously in production (not just via the registry HTTP probe), and `/health`'s 48 ms means the
+> model SHA-256 is **not** recomputed per request, which is the question behind `timeoutSeconds: 5`.
+
+- [x] **Step 2:** With the key (fetched by the operator, never pasted into chat or a log):
 
 ```
 set KEY (sops -d apply/10-secrets/jev-secrets.yaml | yq '.stringData.JEV_API_KEY')
@@ -853,5 +863,37 @@ curl -s https://jev.titan.arrieta.eu/v1/systemone -H "Authorization: Bearer $KEY
 # expect a probability in the answers block
 ```
 
-- [ ] **Step 3:** Check memory against D10's numbers (`kubectl -n apps top pod -l app=jev`) and correct the spec's §7 if the measurement contradicts it.
+> **Result (2026-12-10):** `HTTP 200` in 0.365 s, `{"model":"jevos-v5","answers":{"billing":
+> {"type":"noul","noul":0.9733513959166253}},"usage":{"input_tokens":28,"output_tokens":0}}`.
+> A wrong key was also tried and returned 401, so the 401 above is key-checking and not a blanket
+> refusal. The key was read out of sops into a `0600` header file and passed to curl as `-H @file`,
+> so it appeared in neither stdout nor `argv`; only its length and a sha256 prefix were printed.
+
+- [x] **Step 3:** Check memory against D10's numbers (`kubectl -n apps top pod -l app=jev`) and correct the spec's §7 if the measurement contradicts it.
+
+> **Result (2026-12-10): it contradicted them, and the fix is an argument, not a number.** With the
+> args as committed, the pod OOMKilled (`exitCode 137`) about 5 min after every `/health` success,
+> six restarts in 35 min. `kubectl top` over 23 samples across three pods and two limits: memory
+> climbing **~270 MB/min with zero requests** and CPU pinned at **1986m** the whole time — no
+> plateau anywhere up to 3031 Mi. Traefik's log held exactly two jev requests in the window, both
+> from this verification, so nothing external caused it.
+>
+> The cause is upstream and already reported: **feder-cr/jev#46**. While idle the process runs
+> throwaway prompts for lengths 1..384 (`--warmup 384` default), building and keeping a kernel per
+> shape; the reporter's own figures were 4.2→5.2 GB and still climbing, and their words for it are
+> "a warm-up that never finished inside a memory-limited container". That is this pod exactly.
+>
+> **Raising the limit is not the fix** — the warm-up's bound (384 shapes) sits above any sane limit,
+> so a bigger number only lengthens the interval. Measured here: `--warmup 0` gives **1m CPU and
+> 565 Mi flat over 60 s**, against 1989m and a climbing curve before it. So the arg went into the
+> manifest and `limits.memory` stayed at `2Gi`, which is now genuinely the headroom D10 thought it
+> had. D8, D9, D10 and §2 of the spec carry the amendments; the `--warmup 0` rationale lives in
+> `apply/50-apps/jev/jev.yaml`, which is the authority.
+>
+> Two things worth keeping from the failure. `/health` reports `ready` *while the warm-up runs*, so
+> readiness proved nothing about where the pod was heading — the repo's "healthy and broken look
+> identical" class again, and no probe on that path can see it. And the skipped dry-run in Task 5
+> Step 3 could not have caught this either: the API server accepts a well-formed manifest no matter
+> how wrong its sizing is. Runtime proof is the only check that could, which is the argument for
+> this task existing.
 - [ ] **Step 4:** Close #360 with a comment linking the spec, the PR, and the four curl proofs. Hand over the operator checklist for cleaning the worktree (`git worktree remove ../wt-k8s-titan-jev-design && git worktree prune`) — only after the branch is merged, never before.
