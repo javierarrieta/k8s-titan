@@ -14,8 +14,13 @@
 # The first draft renamed them to jev.tar.gz / model.zip, which would have failed the
 # checksum step on every build.
 #
-# debian-slim, NOT alpine: OpenVINO-built binaries need glibc (spec §7). The first
-# build verifies this with ldd rather than trusting it - see the workflow's probe step.
+# debian-slim, NOT alpine: OpenVINO-built binaries need glibc (spec §7). This is verified,
+# but not the way an earlier draft of this comment claimed: there is no ldd step in
+# jev-image.yml and there never was - the comment pointed at a step that does not exist.
+# The release binary was read directly with readelf on 2026-12-09: NEEDED is satisfied by
+# this base's own layer and RUNPATH is $ORIGIN, so the OpenVINO .so files beside the binary
+# resolve. If the base ever moves to musl, the check to re-run is `readelf -d jev` against
+# the candidate base - not a build step, because a build cannot fail on this.
 FROM debian:bookworm-slim AS fetch
 ARG JEV_VERSION=jevos-v5
 RUN apt-get update \
