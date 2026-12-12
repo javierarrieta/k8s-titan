@@ -29,6 +29,12 @@
 # nothing), so the location set is the same seven and the Ingress reaches no path through nginx that it
 # did not reach before.
 #
+# AND AGAIN AT v0.1.0-M9, WITH THE SAME RESULT: `git diff v0.1.0-M7 v0.1.0-M9 -- frontend/nginx.conf`
+# prints nothing, so two app releases (M8's identity work and M9's statement layout) landed without
+# touching the public surface. What DID gain a route is the backend, and it is named where it is read:
+# M8 adds `POST /api/assets/resolve-identity`, reachable through the `/api` Prefix above and gated by
+# nothing but the app's own session — see the backend image entry.
+#
 # WHY IT IS HERE AT ALL, AND WHY `apps`
 # It passes §3.1 of docs/superpowers/specs/2026-10-19-titan-app-scale-out-design.md on the hard list:
 # no own Certificate (the wildcard already serves the apex and `apps` is already on the Reflector
@@ -170,6 +176,16 @@ spec:
           # check.py` enforces both halves: it refuses `:latest` and refuses two containers on
           # different tags, so this is a gate rather than a habit.
           #
+          # v0.1.0-M9 is the frontend release: the printable statement finally gets a screen
+          # stylesheet (it was the only screen with none, so its design existed only in print.css), a
+          # `<tfoot>` totals row printing the payload's own totals rather than a sum of rows,
+          # locale-independent quantities via `formatQuantity` instead of `toLocaleString(undefined)`
+          # — which printed `1,000` in en-US and `1.000` in de-DE on a statement reconciled against a
+          # CSV export that says `1000` — and `thead` that repeats on every printed page while `tfoot`
+          # does not. M8's frontend work lands with it: the import preview names the listing each row
+          # resolved to and offers a picker when an ISIN has several, a venue can be edited and read
+          # back on an asset, and an ambiguous lookup answers the list instead of guessing.
+          #
           # v0.1.0-M7 moves the frontend BUILD stage from node:20-alpine — upstream EOL since 2026-04-30,
           # and already gone from the nixpkgs package set, so a local build could not reproduce the image
           # — to node:24-alpine, the major CI pins. The RUNTIME stage is still `nginx:1.27-alpine`, so
@@ -177,7 +193,7 @@ spec:
           # app repo compared the `dist/` produced by the two builders file-by-file and it was identical,
           # so the served bundle changed only where M7 changed the app: the asset delete confirm and the
           # performance axis. See the backend entry for the release as a whole.
-          image: ghcr.io/javierarrieta/portfolio-prism/frontend:v0.1.0-M7
+          image: ghcr.io/javierarrieta/portfolio-prism/frontend:v0.1.0-M9
           ports:
             - name: http
               containerPort: 80
@@ -213,6 +229,123 @@ spec:
             periodSeconds: 20
 
         - name: backend
+          # v0.1.0-M9, kept aligned with the frontend above. M9 itself adds no migration and no
+          # backend behaviour — but landing it lands v0.1.0-M8 too, and M8 is the largest release in
+          # the project and the only irreversible one. READ THE BLOCK BELOW BEFORE THIS MERGES: in a
+          # GitOps tree, merging IS the deploy.
+          #
+          # WHAT v0.1.0-M8 CHANGES, AND WHY IT IS NOT A ROUTINE BUMP. An asset now records the
+          # instrument it is (`assets.exchange`, an ISO 10383 MIC, plus `asset_pricing_identity`
+          # caching the provider symbol an OpenFIGI resolver derived from it), and prices stop being
+          # keyed by a symbol string. `0007` adds those additively; `0008` creates `asset_prices`
+          # (keyed by asset_id) and `fx_rates` (keyed by the currency pair) and backfills both from
+          # `historical_prices`, refusing rather than guessing when two spellings of one key disagree
+          # on a close; `0009` then drops `historical_prices` — the only `DROP TABLE` in the tree.
+          # All three run at startup via `sqlx::migrate!`, before Rocket binds the port, inside one
+          # startup. There is no in-place downgrade.
+          #
+          # THE PRE-FLIGHT IS A PRECONDITION OF THE MERGE, NOT OF A LATER STEP. Flux reconciles `main`
+          # in about a minute, so there is no window here between merging and running 0009. The app
+          # repo's order, checked against the tag rather than paraphrased:
+          #   1. `backend_rust/scripts/audit_price_keys.sh` against the live database while it is
+          #      still at 0006, with an ADMIN DSN. It copies the database and RUNS 0008 on the copy,
+          #      so its role needs `CREATE DATABASE` (on CNPG that is the admin role, not the app
+          #      role) and it needs pg_dump, pg_restore, psql and sqlx on PATH. Its verdict is the
+          #      migration's own exit status, not a prediction of it. It must run BEFORE the roll:
+          #      afterwards `historical_prices` is gone and it exits 2 on purpose, and exit 2 means
+          #      "could not run", never "clean". Save the output — its orphan count is the last
+          #      record of rows `0009` destroys, and its owner count is the rollback precondition.
+          #   2. Export every owner's bundle with `include_prices=1` and store it outside the
+          #      cluster. A default export carries no prices at all.
+          #   3. Restore a copy with `apply_prices=true` AND `BACKUP_ALLOW_PRICE_RESTORE=1` on the
+          #      server, and require `prices_inserted` non-zero. Without the flag the restore answers
+          #      200 and writes zero closes, so a check that passes on 200 has recovered nothing. See
+          #      the BACKUP_ALLOW_PRICE_RESTORE entry below: this is the deliberate reopening, and
+          #      `tools/portfolio-prism-check.py` will object until it is made deliberately.
+          #   4. AFTER the roll, `--reresolve-identity` (dry run, then `--apply`) to give assets that
+          #      predate the resolver an identity. Until then they are priced by their label, which is
+          #      exactly how they were priced before this release. `--apply` DELETES an asset's cached
+          #      closes when the resolved symbol differs from its label — on a just-restored, priced
+          #      population that is the common case, so keep the priced bundle until the refetch is
+          #      confirmed. Run it again after any restore: a bundle carries `isin` and `exchange`
+          #      but not `asset_pricing_identity`.
+          #
+          # ROLLBACK IS A NUKE, AND IT IS ONLY A ROLLBACK WHILE ONE USER OWNS PORTFOLIOS. `kubectl
+          # rollout undo` does not undo `0009`: the previous binary reads `historical_prices`, which
+          # no longer exists. The path is drop the database, deploy the previous image, restore the
+          # bundle — and a bundle is per-user with restore scoped to the caller, so with more than one
+          # owner it recovers one book rather than the data. `audit_price_keys.sh` prints that owner
+          # count, and it is the one number there that changes what this deploy is allowed to do.
+          # Shared portfolios are app-repo #103, still open. The 0006 hazard further down still
+          # applies to any rollback that reaches that far back.
+          #
+          # AND THE ROLLBACK BUNDLE HAS TO BE EXPORTED BEFORE THIS ROLLS, WHICH THE DEPLOY NOTE
+          # STATES AS A FRESHNESS RULE BUT IS ACTUALLY A READABILITY ONE. Checked at both tags rather
+          # than inferred: M7's `ACCEPTED_VERSIONS` is `&[1]` and M9's is `&[1, 2]`. So M9 restores a
+          # v1 bundle (there is an upgrader that rewrites `schema_version` to 2), but M7 REFUSES a v2
+          # bundle with `unsupported schema_version 2` — and M8 is the release that made exports v2.
+          # Since the rollback restores with the M7 binary, a bundle exported after this roll is
+          # unreadable by the thing being rolled back to. Export first, from the running M7, and keep
+          # that file for as long as M7 is the rollback target.
+          #
+          # THE DEPLOY NOTE'S STEP 3 ("restore a copy with apply_prices and require prices_inserted
+          # non-zero") CANNOT BE RUN BEFORE THIS ROLL, for two independent reasons found at the tags,
+          # and it is worth writing down because the note presents it as a precondition:
+          #   - the M9 restore writes `INSERT INTO asset_prices`, a table that does not exist until
+          #     `0008` has run, so the new binary cannot price-restore the pre-migration database at
+          #     all; and the M7 binary that is live now writes `historical_prices`, which `0009`
+          #     destroys.
+          #   - even setting that aside, the price insert is `ON CONFLICT DO NOTHING` and
+          #     `prices_inserted` sums `rows_affected`, so restoring into a database that already
+          #     holds those closes reports `prices_inserted = 0` — the exact number the check exists
+          #     to catch, produced by a healthy path. The check is only meaningful against a database
+          #     that does not already have the rows.
+          # So the honest state after this roll is: the priced bundle is exported and its contents are
+          # verified, but the price-RESTORE path has never been exercised on this cluster, in either
+          # direction. That is a real gap in the rollback, stated here rather than discovered during
+          # one. Closing it needs a scratch database plus a scratch backend sharing the production
+          # ROCKET_SECRET_KEY so a session validates there — a piece of work in its own right, not a
+          # line in this bump.
+          #
+          # WHAT v0.1.0-M9 CHANGES HERE: frontend and docs only — but the release note's own claim is
+          # wrong in a way worth recording, because the method this file relies on depends on it. The
+          # note says `git diff v0.1.0-M8 v0.1.0-M9 -- backend_rust` is empty. IT IS NOT: `src/rate_limit.rs`
+          # differs by 17 insertions and 11 deletions. Every changed line is a `//!` or `///` doc
+          # comment (the module doc named `GET /api/assets/lookup` among the budgeted callers; it is
+          # unmetered, issue #35), so the binary is functionally identical and the note's conclusion
+          # holds even though its evidence does not. Anyone re-running that diff gets a non-empty
+          # backend and has to redo that triage, so it is written here.
+          #
+          # THE `env(...)` CHECK IN THE ENTRIES BELOW IS NO LONGER THE WHOLE CONFIGURATION SURFACE,
+          # AND M8 IS WHY. Both the M6 and M7 entries assert that the set of `env(...)` names is
+          # identical and that MCP_ALLOWED_HOSTS is therefore the whole surface. True between those
+          # tags; false across M7 -> M9. M8 reads one new variable through `std::env::var`, which a
+          # grep for `env("` cannot see. The corrected check, run at both tags:
+          #   git grep -hoE 'std::env::var\("[A-Z_]+"\)' <tag> -- backend_rust/src
+          # M7 -> M9 adds exactly one name: OPENFIGI_API_KEY. It is OPTIONAL, an empty value is
+          # treated as unset, and it is DELIBERATELY ABSENT here — the in-process budget is 20 requests
+          # a minute by design, sized against OpenFIGI's 25/min ANONYMOUS window, and a key raises the
+          # provider's ceiling to 100/min without touching the code's 20. Adding one is a tuning
+          # decision with no bearing on this deploy, so it is left out rather than defaulted in.
+          # Everything else read that way (DATABASE_URL, EODHD_API_KEY, YAHOO_BASE_URL,
+          # ALLOWED_ORIGINS) is unchanged and supplied as before.
+          #
+          # STILL TRUE AT v0.1.0-M9, RE-CHECKED AT THE TAG RATHER THAN INHERITED FROM THE NOTES:
+          # `frontend/nginx.conf` is byte-identical from M7 to M9, so the public surface enumerated at
+          # the top of this file is unchanged and `/api`, `/api-docs`, `/auth` and `/mcp` are still all
+          # that proxy to 127.0.0.1:8000; the Rocket route set gains exactly one route across the two
+          # releases, `POST /api/assets/resolve-identity` (45 -> 46 unique), which is the import
+          # preview and sits behind the app's own session like the rest of `/api`; and
+          # `backend_rust/src/agent/tools.rs` is absent from the M8..M9 diff and still declares eleven
+          # MCP tools, so the count named under AGENT_MCP_MOUNT below is still the count that ships.
+          #
+          # The app repo's deploy note says backend first, then frontend, because the old backend
+          # silently IGNORES the `exchange` field the new UI sends — answering 200 and writing nothing.
+          # That note is written for a manifest that rolls the images separately. Here one commit
+          # moves both and `strategy: Recreate` takes the old pod down first, so the mixed window the
+          # note guards against cannot occur — the same argument the money-string entry below makes
+          # about M4.
+          #
           # v0.1.0-M7, kept aligned with the frontend above. The Postgres-only change arrived in
           # v0.1.0-M1: the engine is no longer SQLite, and what runs before Rocket binds the port
           # is `sqlx::migrate!` applying backend_rust/migrations/ rather than the SQLite-era M5's
@@ -290,19 +423,24 @@ spec:
           # frontend to `:latest` and the backend to a digest; that split does not exist here.
           #
           # WHAT M4 RUNS BEFORE IT SERVES A REQUEST, AND WHY THAT IS A ROLLBACK PROBLEM. Migrations
-          # 0002-0006 apply via `sqlx::migrate!` before Rocket binds the port, and several of them
-          # refuse to apply to data that violates them — so a raising migration is a crashloop whose
+          # 0002-0006 applied via `sqlx::migrate!` before Rocket binds the port at every tag up to
+          # v0.1.0-M7; from v0.1.0-M8 the range is 0002-0009. Several of them refuse to apply to data
+          # that violates them — so a raising migration is a crashloop whose
           # reason is only in the container log. The startup probe below (60 x 5s) covers the time; it
-          # does not cover the refusal. The app ships two pre-flight audits for exactly this
-          # (`backend_rust/scripts/audit_asset_symbols.sh`, `audit_transaction_types.sh`) and NEITHER
+          # does not cover the refusal. The app ships three pre-flight audits for exactly this
+          # (`backend_rust/scripts/audit_asset_symbols.sh`, `audit_transaction_types.sh`, and from
+          # v0.1.0-M8 `audit_price_keys.sh`, which is the one this roll needs) and NONE of them
           # runs in this pod: the runtime image is debian-slim plus ca-certificates, so there is no
           # `psql` in it. Run them from a host that has psql, against the DSN in
           # portfolio-prism-db-credentials, before rolling. Exit 2 there means "could not run", not
           # "clean".
           #
-          # ROLLING BACK PAST 0006 IS NOT CLEAN, and `kubectl rollout undo` will not save you. 0006
+          # ROLLING BACK PAST 0009 IS NOT POSSIBLE, and since v0.1.0-M8 that is the hazard that
+          # dominates this paragraph — see "ROLLBACK IS A NUKE" at the top of this container's entry.
+          # What follows is the older, narrower case, and it still applies to any rollback that reaches
+          # back past 0006. ROLLING BACK PAST 0006 IS NOT CLEAN, and `kubectl rollout undo` will not save you. 0006
           # adds `uq_assets_portfolio_symbol` on (portfolio_id, upper(symbol)) and deliberately does
-          # NOT rewrite `assets.symbol` — historical_prices is keyed by the symbol string, so a
+          # NOT rewrite `assets.symbol` — historical_prices was keyed by the symbol string, so a
           # rewrite would silently detach price history — while the write path moved from
           # `symbol = $2` to `upper(symbol) = $2`. Roll the image back alone and a row stored in a
           # mixed-case spelling is invisible to the old binary's case-sensitive lookup: it tries to
@@ -310,10 +448,12 @@ spec:
           # duplicate. Roll image and database together, or first prove the audit reports zero
           # mixed-case collisions. App repo docs/postgres-cutover.md has both options. The app repo now
           # keeps that argument as a standing constraint in docs/roadmap/pricing-identity.md (new at
-          # v0.1.0-M7): `assets.symbol` serves four jobs at once — the human's name for the holding, the
+          # v0.1.0-M7): `assets.symbol` served four jobs at once — the human's name for the holding, the
           # in-portfolio uniqueness rule, the `historical_prices` key, and the provider query — and
           # rewriting it into the provider's form is named there as the fix that must not be tried.
-          image: ghcr.io/javierarrieta/portfolio-prism/backend:v0.1.0-M7
+          # v0.1.0-M8 removes one of those four jobs: `historical_prices` is dropped by 0009 and closes
+          # are keyed by asset from there on. The other three jobs, and the warning, are unchanged.
+          image: ghcr.io/javierarrieta/portfolio-prism/backend:v0.1.0-M9
           ports:
             # NOT named `http`. Named ports must be unique within a pod, and the Service below
             # resolves `targetPort: http`; two containers both calling their port `http` (8000 here,
@@ -385,7 +525,12 @@ spec:
             - name: MCP_ALLOWED_HOSTS
               value: "portfolio.titan.arrieta.eu"
             # BACKUP_ALLOW_PRICE_RESTORE is deliberately absent, and the gate now refuses it
-            # rather than merely not asking for it. Without it the server refuses any bundle
+            # rather than merely not asking for it. NOTE FOR THE v0.1.0-M8 ROLL: its pre-flight step 3
+            # needs this flag ON, briefly, to prove a priced restore actually writes closes. That is
+            # the reopening this comment describes, and it is meant to cost a deliberate edit here plus
+            # the gate relaxation in `tools/portfolio-prism-check.py`, in the same change, with the
+            # reason in the commit — not a line added back out of habit and left.
+            # Without it the server refuses any bundle
             # carrying a price section (`PricesDisabled`) instead of quietly skipping it, which is
             # the right standing state: historical prices are shared market data, and a restore
             # that writes them is not scoped to the caller who uploaded the bundle. The window was
@@ -448,6 +593,14 @@ spec:
           # backfill before Rocket binds the port, and on a restored database that is longer than a
           # liveness initialDelay. Without a startup probe the kubelet kills the container mid-migration
           # and it restarts into the same work, forever.
+          #
+          # THE 60 x 5s = 300s BUDGET IS UNMEASURED AGAINST v0.1.0-M8, AND 0008 IS THE FIRST BACKFILL
+          # THAT COULD EXCEED IT. `0008` walks every `historical_prices` row, groups per key, and
+          # compares numerically before `0009` drops the table. A kill mid-`0008` is not corruption —
+          # sqlx runs each file in one transaction, so it rolls back and retries — but a backfill that
+          # needs more than 300s is a crashloop that never lands, with the reason only in the container
+          # log. `audit_price_keys.sh` runs the same migration on a copy and is the measurement: if it
+          # is slow there, raise `failureThreshold` here before rolling, not after.
           # All three probes hit `/` on 8000, which is a real route and not an assumption: the app
           # mounts `#[get("/")] index()` at `/` (backend_rust/src/lib.rs in the app repo, the
           # `.mount("/", routes![index])` line) and it answers 200 while migrations run. Worth naming
