@@ -246,6 +246,31 @@ ASSISTANT_MAX_TOOL_CALL_ITERATIONS=3
 OPENAI_SUPPORTS_PDF_PROCESSING=false
 ```
 
+> **Reversed 2026-12-12 — `OPENAI_SUPPORTS_PDF_PROCESSING` is now `true`.** The
+> line above is left as written, because this file is a dated record and the other
+> seven values still stand.
+>
+> The `false` was carried in from the first commit and argued nowhere — not here,
+> not in the manifest, not in a commit message. Reading it back out of the deployed
+> image (`2026.11.30`) is what overturned it: the flag is not a PDF-import master
+> switch, it is the first line of `Provider::Openai#process_pdf`, which raises
+> `Model does not support PDF/vision processing` before trying anything. So it was
+> refusing uploads that had already landed, and refusing them even for the
+> text-layer path (`pdf_processor.rb:28` extracts text before vision is ever
+> consulted, so that half needed nothing of the endpoint).
+>
+> The endpoint takes images: a `chat/completions` call carrying an inline
+> data-URL PNG answered correctly, measured directly against `192.168.0.29:8731`.
+> Sure's own fallback renders pages with `pdftoppm -png -r 150` and posts up to
+> five `image_url` parts, and poppler ships in the image. What stays off is
+> everything *not* PDF — `POST /v1/embeddings` answers 404 on halogen, so the
+> vector-store half of the same upload tile has no server to talk to.
+>
+> The reasoning that should have caught this at the time: a capability flag whose
+> default is `true` and whose only effect is to opt out needs a recorded reason
+> for the opt-out, or it becomes a guess nobody can re-examine. That is now written
+> at `apply/50-apps/sure/sure.yaml`.
+
 Upstream issue worth filing: an `OPENAI_EXTRA_BODY` env. That would make the
 endpoint's own switch usable and cut latency and tokens at once.
 

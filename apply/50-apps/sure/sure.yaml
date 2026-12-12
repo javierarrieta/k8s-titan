@@ -445,7 +445,29 @@ spec:
         LLM_PROVIDER: "openai"
         OPENAI_URI_BASE: "http://192.168.0.29:8731/v1"
         OPENAI_MODEL: "halogen-qwen3.8-flash-next"
-        OPENAI_SUPPORTS_PDF_PROCESSING: "false"
+        # Gates Provider::Openai#process_pdf (app/models/provider/openai.rb:374 at the deployed
+        # 2026.11.30): with this false that method raises "Model does not support PDF/vision
+        # processing" as its FIRST action, so an uploaded statement dies in ProcessPdfJob after the
+        # upload already succeeded. The upload surface is Settings -> Accounts -> Import -> "Import
+        # file" (app/views/imports/new.html.erb:139), NOT the assistant composer's "+": those four
+        # composer buttons are a hardcoded upstream stub with a "Coming soon" tooltip
+        # (app/views/messages/_chat_form.html.erb:23-27) and nothing enables them.
+        # TRUE because the endpoint takes images. Measured 2026-12-12 straight against
+        # 192.168.0.29:8731 - a chat/completions call whose content carried an inline data-URL PNG
+        # answered correctly (prompt_tokens 130, finish_reason stop). Sure's own path is the same
+        # shape: PdfProcessor renders pages with `pdftoppm -png -r 150` and posts up to five
+        # image_url parts (app/models/provider/openai/pdf_processor.rb:165-182), and poppler-utils
+        # ships in the image (Dockerfile:11-13). Text-layer PDFs never reach vision at all - text
+        # extraction is tried first (pdf_processor.rb:28), so this flag was refusing a path that
+        # needed nothing of the sort.
+        # WHAT THIS DOES NOT BUY: that same Import tile also accepts .md/.docx/.csv, and those go to
+        # OpenAI's file-store API, which halogen does not serve - POST /v1/embeddings answers 404
+        # not_found_error, measured the same day. Only the .pdf branch bypasses the vector store
+        # (app/controllers/imports_controller.rb:290). So "document upload" is PDF upload here.
+        # PROOF AFTER DEPLOY, without needing a real statement: the admin AI health page runs a
+        # synthetic_pdf_vision probe (app/models/ai_health/probe.rb:130) and reports
+        # pdf_vision_processing as pass or fail against this exact endpoint.
+        OPENAI_SUPPORTS_PDF_PROCESSING: "true"
         # Left unset, config/auth.yml defaults OIDC_BUTTON_LABEL to "" and the SSO button renders with
         # no text at all - which reads as a broken login page rather than as a missing label.
         OIDC_BUTTON_LABEL: "Sign in with authentik"
