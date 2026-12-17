@@ -19,6 +19,16 @@
 # added by the chart even with watchGlobally: false) — the same free pass searxng.yaml and
 # investing-agent.yaml record for workloads in `apps`. `kubectl -n apps rollout restart deploy/jev`
 # stays the manual fallback if Reloader is ever scoped out of `apps`.
+#
+# METRICS: THERE IS NOTHING TO SCRAPE TODAY (measured 2026-12-17, spec D13's 2026-12-17 amendment).
+# Upstream `jevos-v5` registers exactly POST /v1/systemone, GET /v1/models and GET /health in
+# src/server.cpp — no /metrics, no Prometheus exporter, no per-request access log (timing leaves
+# only as the per-response Server-Timing header). What already exists without upstream help: pod
+# metrics from casa's Prometheus scraping titan's kubelet/cAdvisor and kube-state-metrics through
+# the apiserver proxy, and request-level data from Traefik's accessLog in casa's Loki. Adding a
+# scrape later is a k8s-casa ScrapeConfig plus a services/proxy grant in `apps` (the
+# kube-state-metrics shape) — all recorded in the spec D13 amendment. Re-check the upstream
+# source/release notes on the next JEV_VERSION bump before investigating this again.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -145,7 +155,9 @@ spec:
           # 2Gi request matches real usage (~1.85Gi was live before the first kill of the
           # 2026-12-17 cycle). THIS IS MITIGATION, NOT A FIX: if the kills continue at the
           # new ceiling, the next steps are an upstream issue with these numbers and a restart
-          # alert in k8s-casa (jev has no gatus check and nothing pages on its OOMs today).
+          # alert in k8s-casa (jev has no gatus check; the "nothing pages" claim was wrong — k8s-casa's
+          # titan-container-memory-alerts.yaml matches every titan namespace with TitanContainerOOMKilled
+          # and TitanContainerNearMemoryLimit, checked in the tree 2026-12-17, firing not observed for jev).
           # Do not read the headroom as "sized for" anything — it is bought time.
           resources:
             requests: {memory: 2Gi, cpu: 500m}
