@@ -172,6 +172,11 @@ data:
           sub_mode: hashed_user_id
 
       - model: authentik_core.application
+        # Named so the three admission bindings at the bottom of this file can point at it with !KeyOf,
+        # which is what apply/50-apps/auth/tesla-outpost-blueprint.yaml does for the same shape. `id:`
+        # is a local handle for KeyOf resolution; the database row is still matched by the `slug`
+        # identifier below, so adding it changes nothing about which object is written.
+        id: opencloud-application
         identifiers:
           slug: opencloud
         state: present
@@ -182,6 +187,12 @@ data:
           meta_launch_url: https://files.titan.arrieta.eu/
           # The Application is not decoration - see blueprints-open-webui.yaml for the recorded
           # lesson: a provider with no owning Application is invisible to the consumer that needs it.
+          # It is also the only object a policy binding can attach to, and until 2026-12-17 nothing was
+          # bound to it: see the bottom of this file for what that meant and what the three bindings are.
+          # Written out rather than inherited, for the reason every other application here gives: `any`
+          # is the default, and a security decision should not live in a default a release is free to
+          # change. Under `all` these three rows would demand membership of all three at once.
+          policy_engine_mode: any
 
       # Role mirroring needs groups whose NAMES are OpenCloud's claim values, because the shipped
       # default mapping matches on those literal strings (services/proxy/pkg/config/defaults/
@@ -190,10 +201,22 @@ data:
       # file, not editing this blueprint. opencloudSpaceAdmin and opencloudGuest are the other two
       # shipped claim values; they are not created here because nothing uses them yet.
       #
-      # Created EMPTY on purpose, and joining is a deliberate act in the UI. With
-      # PROXY_ROLE_ASSIGNMENT_DRIVER=oidc a user in neither group cannot log in at all
-      # (services/proxy/pkg/userroles/oidcroles.go:86), so membership is the admission control rather
-      # than a label - which is exactly why the driver must not be flipped until these are populated.
+      # Created EMPTY on purpose, and joining is a deliberate act in the UI.
+      #
+      # THEY ARE NO LONGER EMPTY, and this line used to be read as if they were. Measured on the live
+      # 2026.8.7 on 2026-12-17: opencloudUser = atnoya, lolo; opencloudAdmin = javier. Joining happened,
+      # in the UI, exactly as described - which is the reason a comment that describes a starting state
+      # has to say so out loud.
+      #
+      # "membership is the admission control" is now true, but NOT for the reason first written. With
+      # PROXY_ROLE_ASSIGNMENT_DRIVER=default (apply/50-apps/opencloud/opencloud.yaml:418) the proxy never
+      # reads these groups, so for two months membership gated nothing at all and any authentik account
+      # could log in. What makes membership the admission control today is the three bindings at the
+      # bottom of this file, which refuse at the IdP before a token exists. The `oidc` driver sentence
+      # below still describes the parked flip, not the running config:
+      # With PROXY_ROLE_ASSIGNMENT_DRIVER=oidc a user in neither group cannot log in at all
+      # (services/proxy/pkg/userroles/oidcroles.go:86) - which is exactly why the driver must not be
+      # flipped until these are populated.
       - model: authentik_core.group
         identifiers:
           name: opencloudUser
@@ -206,3 +229,68 @@ data:
         state: present
         attrs:
           name: opencloudAdmin
+
+      # --- who may reach OpenCloud at all -------------------------------------------------------
+      # Until now: nobody. The Application had no policy binding, so authentik's engine answered
+      # AppAccessWithoutBindings (core/apps.py:16), "Applications with no policies bound can be
+      # accessed by any user", and nothing downstream closed the gap:
+      #
+      #   PROXY_OIDC_AUDIENCES=opencloud   proves the token came from the `opencloud` client, which any
+      #                                    authentik account can obtain through an unbound Application
+      #   PROXY_AUTOPROVISION_ACCOUNTS     first login creates the account
+      #   GRAPH_ASSIGN_DEFAULT_USER_ROLE   and gives it the default role
+      #   PROXY_ROLE_ASSIGNMENT_DRIVER     `default`, so the two groups above were never consulted
+      #
+      # So the only thing bounding files.titan.arrieta.eu was "who holds an authentik account", and the
+      # only thing bounding THAT was a registration flow measured closed on 2026-12-17
+      # (/if/flow/default-registration-flow/ -> 404 while default-authentication-flow -> 200). Not a
+      # stranger's door, but not a door either.
+      #
+      # WHY THREE GROUPS AND NOT ONE, AND NOT A NEST. titan-family cannot be nested inside opencloudUser:
+      # a wider audience is a second binding, not a parent - see the reasoning in
+      # apply/50-apps/auth/identity-blueprint.yaml, which is where the parentage claim in that file got
+      # corrected. So:
+      #
+      #   titan-family        the family. This is the group that answers "may this person reach the app
+      #                       at all", and it is what admits everyone who is not in the other two.
+      #   opencloudUser       the collaborators who are NOT family - which is what `techdelivery_agent`
+      #                       (#384) is, and the reason titan-family alone was never enough.
+      #   opencloudAdmin      today: javier. Not strictly needed for admission - javier is in
+      #                       titan-family - but it is in the union so the group keeps meaning something
+      #                       when the role driver flips, rather than being a group whose members are
+      #                       refused by the very gate named after it.
+      #
+      # THE FAILURE MODE IS A LOCKOUT THAT INCLUDES EVERYONE WHO LOGS IN TODAY. Autoprovisioning means
+      # anyone with an authentik account who ever signed in has an OpenCloud account, and OpenCloud 8.1.0
+      # has no `oc user list` (docs/opencloud-admin.md:43), so the set of people actually using the host
+      # is not enumerable from the tree. Anyone in none of these three groups is refused at the IdP after
+      # this lands, and the symptom is a login page that stops working rather than a missing group.
+      # Membership of all three was measured before this landed; membership of OpenCloud's own account
+      # list was NOT, and that is the honest gap.
+      #
+      # Ordered after the two groups above on purpose: `!Find` is a database lookup, not a same-file
+      # reference, so on a cold restore the groups have to exist before a binding looks them up. A
+      # binding whose group resolves to nothing is a binding that denies.
+      - model: authentik_policies.policybinding
+        identifiers:
+          target: !KeyOf opencloud-application
+          order: 0
+        state: present
+        attrs:
+          group: !Find [authentik_core.group, [name, titan-family]]
+
+      - model: authentik_policies.policybinding
+        identifiers:
+          target: !KeyOf opencloud-application
+          order: 1
+        state: present
+        attrs:
+          group: !Find [authentik_core.group, [name, opencloudUser]]
+
+      - model: authentik_policies.policybinding
+        identifiers:
+          target: !KeyOf opencloud-application
+          order: 2
+        state: present
+        attrs:
+          group: !Find [authentik_core.group, [name, opencloudAdmin]]
