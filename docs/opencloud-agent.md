@@ -37,7 +37,7 @@ git.
 
 **The username is `techdelivery_agent`, underscores included, and that is verified, not assumed.**
 authentik's `User` extends Django's `AbstractUser` and does not override the `username` field's
-validators (`authentik/core/models.py` on `main`, checked 2026-11-15), so Django's
+validators (`authentik/core/models.py` on `main`, checked 2026-12-17), so Django's
 `UnicodeUsernameValidator` applies: `^[\w.@+-]+$`, where `\w` includes `_`.
 
 ## Minting (once, all in UIs)
@@ -60,10 +60,11 @@ login as it, i.e. the temporary-password dance again. That is the point of leavi
 
 Basic auth against WebDAV (`/remote.php/dav/…`) or the OCS/Graph APIs:
 
-- **username:** `techdelivery_agent` — on this deployment the login name works as the WebDAV
-  username (measured for `javier` in `docs/drive-sync.md` §3, against OpenCloud's own warning that
-  under autoprovisioning "only the UUID can be used"). **If a future account 401s on the login
-  name, the UUID from the Preferences page is the fallback** — that is the first thing to try.
+- **username:** `techdelivery_agent` — the login name **is** the valid WebDAV username, verified
+  for this account itself: PROPFIND on the Personal space root returned `207` on 2026-12-17 (and
+  for `javier` in `docs/drive-sync.md` §3), against OpenCloud's own warning that under
+  autoprovisioning "only the UUID can be used". **If an account ever 401s on the login name, the
+  UUID from the Preferences page is the fallback** — that is the first thing to try.
 - **password:** the app token.
 
 Shared spaces need no git change: share a space or folder to `techdelivery_agent` in the OpenCloud
