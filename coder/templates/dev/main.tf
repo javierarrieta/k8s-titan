@@ -253,6 +253,14 @@ resource "coder_agent" "dev" {
     if ! home-manager switch -b pre-hm --flake github:javierarrieta/nixos-configurations#coder-workspace-titan >> /home/coder/.hm-switch.log 2>&1; then
       echo "hm-switch failed $(date -u +%FT%TZ)" >> /home/coder/.hm-switch.log
     fi
+    # Rex has no systemd user service to enable here (this pod runs only the
+    # Coder agent, no systemd), so start the personal server from the startup
+    # script. The binary lives on the home PVC (~/.local/bin from install.sh
+    # --user), not in the image, so guard on its existence: `rex server start`
+    # daemonizes and is idempotent when a server is already running.
+    if [ -x /home/coder/.local/bin/rex ]; then
+      /home/coder/.local/bin/rex server start >> /home/coder/.rex-server.log 2>&1 || true
+    fi
   EOT
 
   env = {
