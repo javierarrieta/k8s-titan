@@ -245,7 +245,7 @@ a skip. CI runs GitGuardian on every push and warns, rather than failing, when
 What runs automatically is `make check-ci` — leak-check, kustomize-check, kustomize-listing,
 secrets-placement, release-secrets, secret-refs, ingress-auth, tls-reflection-check,
 blueprint-mount-check,
-outpost-binding-check, backup-coverage, crd-check and namespace-check — the gates provable from the
+outpost-binding-check, opencloud-check, backup-coverage, crd-check and namespace-check — the gates provable from the
 tree alone,
 and the only control here that `--no-verify` cannot skip. `release-secrets` fails when a
 `HelmRelease` reaches for a Secret that is not in `apply/10-secrets` with a matching
@@ -310,7 +310,14 @@ provider appears, when `cookie_domain` moves off the apex, or when `skip_path_re
 being the exact field `docs/teslamate-runbook.md` §9's rejected alternative turns on. Its honest limit is
 the repo's standing one: committed bindings are not applied bindings. For which VPS host got which
 mechanism on titan — and what the four mystery gated VPS hosts turned out to be — see
-`docs/vps-auth-cutover.md`. `blueprint-mount-check` is that
+`docs/vps-auth-cutover.md`. `opencloud-check` is that gate for OpenCloud's admission set: OpenCloud's
+Application had no policy binding before #388, so every authentik account could reach
+files.titan.arrieta.eu while the proxy's `PROXY_ROLE_ASSIGNMENT_DRIVER=default` never consulted its
+groups; it pins the `opencloud` Application's `policy_engine_mode: any`, the exact three-group binding
+set, and requires the two same-blueprint groups to be referenced through `!KeyOf` handles so a cold
+restore cannot silently lose them. Its honest limit is the standing one - committed bindings are not
+applied bindings - plus membership is a row in authentik's database, not in this tree.
+`blueprint-mount-check` is that
 gate for authentik's blueprints, which
 nothing here could see before it: authentik applies blueprints itself, on its own schedule, and
 reports nothing back to Flux, so a blueprint can be committed, built green, applied by Flux, and

@@ -44,16 +44,17 @@ data:
     # WHY MEMBERSHIP IS DIRECT AND NOT INHERITED
     # Authentik has group parentage, and the docs say "Members of children groups are effective
     # members of the parent group" - which invites one shared admin group with four per-app groups
-    # as its children. That does not work for what these groups are for, and the reason is in the
-    # source rather than in the prose. The `groups` OIDC claim is emitted by authentik's own managed
-    # profile scope mapping (blueprints/system/providers-oauth2.yaml:44 at the pinned 2026.8.5:
+    # as its children. A group policy binding DOES see ancestors: it evaluates
+    # `request.user.all_groups()` (`groups.all().with_ancestors()`, core/models.py:416-418 at the
+    # pinned 2026.8.7; policies/engine.py:239-244). That is also what `all_roles()` and
+    # `is_superuser` use, so nesting grants whatever Roles are bound to the parent, not just access
+    # to one app. The `groups` OIDC claim is different: it is emitted by authentik's managed profile
+    # scope mapping (blueprints/system/providers-oauth2.yaml:44 at 2026.8.7:
     # `"groups": [group.name for group in request.user.groups.all()]`), and `User.groups` is the
-    # plain M2M. Ancestors are added only by `User.all_groups()` (core/models.py:416 at the same
-    # tag, `self.groups.all().with_ancestors()`), which is what `is_superuser` and role resolution
-    # use -
-    # not the claim. So parentage propagates superuser-ness and roles, and does NOT propagate into
-    # a token. Per-app groups therefore mean per-app membership lists; that is the price of the
-    # split, and it is stated here rather than discovered during an incident.
+    # plain M2M, so ancestors never enter a token. A member admitted by inheritance would therefore
+    # pass the binding and still carry no group in the claim (the role-driver gap), which is why
+    # membership stays direct and a wider audience is a second binding on the application. That is
+    # the price of the split, and it is stated here rather than discovered during an incident.
     #
     # PROVEN APPLIED, 2026-10-28. The worker created the instance and applied it at 16:50:37Z from
     # `mounted/cm-authentik-identity-blueprint/identity.yaml` and the BlueprintInstance status is

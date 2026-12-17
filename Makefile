@@ -13,12 +13,12 @@ KUSTOMIZE_DIRS := $(shell find apply -name kustomization.yaml 2>/dev/null | sed 
 # not be able to slip between the encryption rule and the validation glob.
 SECRET_FIND := find apply/10-secrets \( -name '*.yaml' -o -name '*.yml' \) ! -name kustomization.yaml
 
-.PHONY: check check-ci kustomize-check kustomize-listing dry-run py-deps validate update-keys scan leak-check secrets-placement secrets-list secrets-present release-secrets secret-refs ingress-auth tls-reflection-check outpost-binding-check backup-coverage db-url-check oidc-check grafana-oidc-check observability-oidc-check open-webui-oidc-check mealie-check sure-check vikunja-check crd-check namespace-check tesla-forwarder-test chart-values-check traefik-exposure-check update-cnpg-crds update-crds blueprint-mount-check update-flux
+.PHONY: check check-ci kustomize-check kustomize-listing dry-run py-deps validate update-keys scan leak-check secrets-placement secrets-list secrets-present release-secrets secret-refs ingress-auth tls-reflection-check outpost-binding-check opencloud-check backup-coverage db-url-check oidc-check grafana-oidc-check observability-oidc-check open-webui-oidc-check mealie-check sure-check vikunja-check crd-check namespace-check tesla-forwarder-test chart-values-check traefik-exposure-check update-cnpg-crds update-crds blueprint-mount-check update-flux
 
 # leak-check runs FIRST: make has no -k, so it stops at the first failing prerequisite.
 # validate needs the age key, so an operator who forgot SOPS_AGE_KEY_FILE would never
 # reach a leak gate placed behind it.
-check: py-deps leak-check kustomize-check kustomize-listing validate secrets-placement release-secrets secret-refs ingress-auth tls-reflection-check blueprint-mount-check outpost-binding-check backup-coverage db-url-check oidc-check grafana-oidc-check observability-oidc-check open-webui-oidc-check mealie-check portfolio-prism-check sure-check vikunja-check crd-check namespace-check chart-values-check traefik-exposure-check tesla-forwarder-test
+check: py-deps leak-check kustomize-check kustomize-listing validate secrets-placement release-secrets secret-refs ingress-auth tls-reflection-check blueprint-mount-check outpost-binding-check opencloud-check backup-coverage db-url-check oidc-check grafana-oidc-check observability-oidc-check open-webui-oidc-check mealie-check portfolio-prism-check sure-check vikunja-check crd-check namespace-check chart-values-check traefik-exposure-check tesla-forwarder-test
 	@echo "check: all offline gates passed"
 
 # The subset provable from the tree alone - no age key, no cluster, no network.
@@ -42,7 +42,7 @@ check: py-deps leak-check kustomize-check kustomize-listing validate secrets-pla
 # network is unhappy is worse than one that is not here at all.
 check-ci:
 	@rc=0; \
-	for t in py-deps leak-check kustomize-check kustomize-listing secrets-placement release-secrets secret-refs ingress-auth tls-reflection-check blueprint-mount-check outpost-binding-check backup-coverage crd-check namespace-check tesla-forwarder-test; do \
+	for t in py-deps leak-check kustomize-check kustomize-listing secrets-placement release-secrets secret-refs ingress-auth tls-reflection-check blueprint-mount-check outpost-binding-check opencloud-check backup-coverage crd-check namespace-check tesla-forwarder-test; do \
 	  echo "--- $$t ---"; \
 	  $(MAKE) --no-print-directory $$t || rc=1; \
 	done; \
@@ -656,6 +656,24 @@ outpost-binding-check:
 	python3 -c 'import yaml' >/dev/null 2>&1 \
 	  || { echo "outpost-binding-check: PyYAML is missing (pip install pyyaml) - refusing to report clean"; exit 1; }; \
 	python3 tools/outpost-binding-check.py .
+
+# opencloud-check: the OpenCloud admission set, asserted rather than described.
+#
+# OpenCloud's Application shipped with no policy binding, so authentik answered
+# AppAccessWithoutBindings and any authenticated account could reach files.titan.arrieta.eu; the
+# three bindings in the blueprint are now the entire admission gate for that host, since
+# ingress-auth-check records no proxy middleware there. blueprint-mount-check only proves each bound
+# group is declared somewhere, not that the set is the reviewed one. This pins the application
+# slug/id, policy_engine_mode: any, the exact three-group union, and requires the two same-blueprint
+# groups to use !KeyOf handles so a cold restore cannot silently lose their bindings.
+#
+# Keyless, so it runs in check-ci too: it reads one plaintext blueprint ConfigMap in the tree.
+opencloud-check:
+	@command -v python3 >/dev/null 2>&1 \
+	  || { echo "opencloud-check: python3 is missing - refusing to report clean"; exit 1; }; \
+	python3 -c 'import yaml' >/dev/null 2>&1 \
+	  || { echo "opencloud-check: PyYAML is missing (pip install pyyaml) - refusing to report clean"; exit 1; }; \
+	python3 tools/opencloud-check.py .
 
 # backup-coverage: every PVC that opted in to backup is reachable by a runner, and the four
 # separate files that have to agree about it do agree.

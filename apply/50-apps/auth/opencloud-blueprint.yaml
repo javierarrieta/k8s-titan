@@ -206,7 +206,8 @@ data:
       # THEY ARE NO LONGER EMPTY, and this line used to be read as if they were. Measured on the live
       # 2026.8.7 on 2026-12-17: opencloudUser = atnoya, lolo; opencloudAdmin = javier. Joining happened,
       # in the UI, exactly as described - which is the reason a comment that describes a starting state
-      # has to say so out loud.
+      # has to say so out loud. `techdelivery_agent` is not in that opencloudUser measurement yet; add
+      # it there before its next interactive login (minting/rotation), as docs/opencloud-agent.md records.
       #
       # "membership is the admission control" is now true, but NOT for the reason first written. With
       # PROXY_ROLE_ASSIGNMENT_DRIVER=default (apply/50-apps/opencloud/opencloud.yaml:418) the proxy never
@@ -218,12 +219,17 @@ data:
       # (services/proxy/pkg/userroles/oidcroles.go:86) - which is exactly why the driver must not be
       # flipped until these are populated.
       - model: authentik_core.group
+        # `id` is a local handle so the bindings below can reference this group with !KeyOf. A !Find
+        # here would look in the database before this blueprint's transaction is committed and would
+        # not see the group this same import creates (tesla-outpost-blueprint.yaml:99-103).
+        id: opencloud_user
         identifiers:
           name: opencloudUser
         state: present
         attrs:
           name: opencloudUser
       - model: authentik_core.group
+        id: opencloud_admin
         identifiers:
           name: opencloudAdmin
         state: present
@@ -253,24 +259,34 @@ data:
       #
       #   titan-family        the family. This is the group that answers "may this person reach the app
       #                       at all", and it is what admits everyone who is not in the other two.
-      #   opencloudUser       the collaborators who are NOT family - which is what `techdelivery_agent`
-      #                       (#384) is, and the reason titan-family alone was never enough.
+      #   opencloudUser       the collaborators who are NOT family - `techdelivery_agent` (#384) must
+      #                       be added here before its next interactive login, and that is the reason
+      #                       titan-family alone was never enough.
       #   opencloudAdmin      today: javier. Not strictly needed for admission - javier is in
       #                       titan-family - but it is in the union so the group keeps meaning something
       #                       when the role driver flips, rather than being a group whose members are
       #                       refused by the very gate named after it.
       #
       # THE FAILURE MODE IS A LOCKOUT THAT INCLUDES EVERYONE WHO LOGS IN TODAY. Autoprovisioning means
-      # anyone with an authentik account who ever signed in has an OpenCloud account, and OpenCloud 8.1.0
-      # has no `oc user list` (docs/opencloud-admin.md:43), so the set of people actually using the host
-      # is not enumerable from the tree. Anyone in none of these three groups is refused at the IdP after
+      # anyone with an authentik account who ever signed in has an OpenCloud account, and OpenCloud
+      # 8.1.0's users service exposes only `server`, `health` and `version` and ships no `user role set`
+      # CLI (docs/opencloud-admin.md:42-44), so the set of people actually using the host is not
+      # enumerable from the tree. Anyone in none of these three groups is refused at the IdP after
       # this lands, and the symptom is a login page that stops working rather than a missing group.
       # Membership of all three was measured before this landed; membership of OpenCloud's own account
       # list was NOT, and that is the honest gap.
       #
-      # Ordered after the two groups above on purpose: `!Find` is a database lookup, not a same-file
-      # reference, so on a cold restore the groups have to exist before a binding looks them up. A
-      # binding whose group resolves to nothing is a binding that denies.
+      # Re-check before any merge or binding edit - on ONE line because `ak shell -c` exec()s its
+      # argument, so a wrapped command is an IndentationError:
+      # kubectl --context <admin> -n auth exec deploy/authentik-worker -- ak shell -c 'from authentik.core.models import Group; [print(n, sorted(Group.objects.get(name=n).users.values_list("username", flat=True))) for n in ["titan-family","opencloudUser","opencloudAdmin"]]'
+      # Recovery if it goes wrong is adding the refused person back to titan-family in the authentik
+      # admin UI, which is still reachable because authentik's own host is not behind this application;
+      # a revert is not recovery because a revert needs an apply.
+      #
+      # The two groups above belong to this blueprint, so their bindings use !KeyOf with the `id:`
+      # handles; `!Find` cannot see an object this same import creates. `titan-family` lives in
+      # identity-blueprint.yaml, so its binding uses !Find and depends on that blueprint having applied
+      # first on a cold restore.
       - model: authentik_policies.policybinding
         identifiers:
           target: !KeyOf opencloud-application
@@ -285,7 +301,7 @@ data:
           order: 1
         state: present
         attrs:
-          group: !Find [authentik_core.group, [name, opencloudUser]]
+          group: !KeyOf opencloud_user
 
       - model: authentik_policies.policybinding
         identifiers:
@@ -293,4 +309,4 @@ data:
           order: 2
         state: present
         attrs:
-          group: !Find [authentik_core.group, [name, opencloudAdmin]]
+          group: !KeyOf opencloud_admin

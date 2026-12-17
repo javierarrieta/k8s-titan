@@ -143,8 +143,10 @@ NOT_PROXY_GATED = {
                                "above, so the outpost cookie aged out and 302'd every XHR panel poll "
                                "(apply/60-tesla/grafana.yaml, docs/grafana-runbook.md \u00a710, "
                                "issue #243)",
-    ("files", "opencloud"): "oCIS proxy authenticates against authentik OIDC, PROXY_OIDC_* "
-                            "(apply/50-apps/opencloud/opencloud.yaml)",
+    ("files", "opencloud"): "OpenCloud proxy authenticates against authentik OIDC, PROXY_OIDC_* "
+                            "(apply/50-apps/opencloud/opencloud.yaml); admission is the three group "
+                            "bindings on the opencloud application, asserted by make opencloud-check "
+                            "(apply/50-apps/auth/opencloud-blueprint.yaml)",
     ("files", "collabora"): "no user-facing login of its own; its only relationship is the WOPISrc "
                             "handed by opencloud-collaboration:9300 "
                             "(header, apply/50-apps/opencloud/collabora.yaml)",
