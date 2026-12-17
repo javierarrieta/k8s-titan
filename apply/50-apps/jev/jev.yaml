@@ -125,11 +125,31 @@ spec:
             periodSeconds: 30
             timeoutSeconds: 5
             failureThreshold: 5
-          # Spec D10 as amended 2026-12-06: no ResourceQuota exists in apps (measured),
-          # and the CPU pair is sized for ~1 request every few minutes, not for throughput.
+          # Spec D10 as amended 2026-12-06: no ResourceQuota exists in apps (measured 2026-12-06
+          # and again 2026-12-17, no LimitRange in apps either), and the CPU pair is sized for
+          # bursty yes/no decisions, not for throughput — measured 2026-12-17: bursts peak at
+          # 1.7-1.9 of the 2 cores, but CFS throttling over 7 days is 0.6%, so the CPU pair is
+          # right and stays. The 500m CPU request is unchanged.
+          #
+          # THE MEMORY PAIR IS THE RECORD OF A FIX, NOT A GUESS. Measured 2026-12-17 against
+          # casa's Prometheus: the pod climbs from a ~1.0-1.1Gi post-restart baseline in steps
+          # that correlate with request bursts and does not fully give the steps back, hits the
+          # 2Gi limit and is OOMKilled (exit 137) on a ~20-24 h cycle — 3 restarts, the last on
+          # 2026-12-17T16:15Z. Growth is request-driven, not the idle warmup #46 describes
+          # (--warmup 0 already removed that); the mechanism is unconfirmed upstream, but the
+          # per-shape kernel retention from #46 is the shape of it, and the state-snapshot cache
+          # is capped and not the culprit (16 x ~9.7 MB = 156 MB, hit rate 1/35 measured).
+          # At the observed ~0.9 Gi/day the old 2Gi limit guaranteed a kill roughly daily;
+          # 8Gi stretches the first kill to about a week at the same rate — generous because
+          # the node has 126 GiB and jev is 25% of committed limits with room to spare. The
+          # 2Gi request matches real usage (~1.85Gi was live before the first kill of the
+          # 2026-12-17 cycle). THIS IS MITIGATION, NOT A FIX: if the kills continue at the
+          # new ceiling, the next steps are an upstream issue with these numbers and a restart
+          # alert in k8s-casa (jev has no gatus check and nothing pages on its OOMs today).
+          # Do not read the headroom as "sized for" anything — it is bought time.
           resources:
-            requests: {memory: 1Gi, cpu: 500m}
-            limits: {memory: 2Gi, cpu: "2"}
+            requests: {memory: 2Gi, cpu: 500m}
+            limits: {memory: 8Gi, cpu: "2"}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
