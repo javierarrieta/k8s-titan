@@ -41,14 +41,18 @@ authentik decides; there is no local password form (`ENABLE_LOGIN_FORM=false`).
 - The first authentik user to sign in ever becomes open-webui **admin**, whatever the env says
   (`utils/oauth.py:1598-1607` at v0.12.3). Do that on purpose and record it here:
   - first admin: (fill in at first sign-in — who, and when)
+- Admission is decided in authentik before open-webui sees a login: the Application `open-webui`
+  carries policy bindings to `titan-family` and `titan-openwebui-admins` under
+  `policy_engine_mode: any`, so a member of either group gets a token and anyone else is refused at
+  the IdP. `make open-webui-oidc-check` asserts that exact binding set, the Application row, and the
+  provider's `profile` scope.
 - `ENABLE_OAUTH_ROLE_MANAGEMENT=true` with `OAUTH_ROLES_CLAIM=groups`: membership of
-  `authentik Admins` → open-webui admin (the same group Grafana maps,
-  `apply/60-tesla/grafana.yaml`); `OAUTH_ALLOWED_ROLES=*` → any other authentik user becomes `user`.
-- Anyone outside those groups gets a **403, not a pending account**. With role management on, a
-  missing or unmatched `groups` claim denies rather than falling back — which is also why the
-  provider's `property_mappings` must keep the `profile` scope: that mapping is what emits `groups`.
-  A login page that looks healthy while every non-admin is locked out is the symptom;
-  `make open-webui-oidc-check` is the gate.
+  `titan-openwebui-admins` (seeded from the old `authentik Admins` role on 2026-10-29) makes an
+  open-webui admin; every other admitted user becomes a plain `user` through `OAUTH_ALLOWED_ROLES=*`.
+  With role management on, a missing or unmatched `groups` claim denies rather than falling back —
+  which is also why the provider's `property_mappings` must keep the `profile` scope: that mapping is
+  what emits `groups`. A login page that looks healthy while the admin group matches nothing is the
+  symptom; `make open-webui-oidc-check` is the gate.
 
 ## 4. The callback path, and narrowing the blueprint
 
