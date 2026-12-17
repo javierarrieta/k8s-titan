@@ -18,7 +18,9 @@ Things that must agree:
   1. apply/10-secrets/authentik-sure-blueprint.yaml   - the OIDC client authentik applies, including the
                                                        importer shape it must use: property_mappings
                                                        plural of scopemapping, !Find for cross-object
-                                                       references, a signing key, and issuer_mode
+                                                       references, a signing key, and issuer_mode; and
+                                                       the Application's admission binding, which is the
+                                                       only thing deciding WHO may start the flow
   2. apply/50-apps/auth/authentik.yaml               - the HelmRelease that has to mount it
   3. apply/50-apps/sure/sure.yaml                    - Sure's own copy of the client, its host, its
                                                        redirect URI, and every chart value that is a
@@ -70,6 +72,24 @@ matched on the structure they resolve to rather than on whether a substring appe
 list. Every one of these was a measured hole in an earlier version of this file: mutating the tree in
 that way left the gate green, which is the only evidence that counts.
 
+THE BINDING IS CHECKED AS AN EXACT SET, and it is the newest half of this file. Sure's Application shipped
+with no policy binding at all, so authentik's engine answered AppAccessWithoutBindings (core/apps.py:16),
+whose own description is "Applications with no policies bound can be accessed by any user" - and behind
+that door AUTH_JIT_MODE=create_and_link plus ALLOWED_OIDC_DOMAINS hands any identity in the domain list a
+Sure user and a fresh family on its first sign-in. `make sure-check` passed the whole time, because it had
+never looked at bindings. So the reviewed set is asserted by equality rather than by "at least one":
+dropping a binding and adding one both change who gets in, and both read as a healthy login page. The
+honest limit is the repo's standing one - this proves the tree, never authentik's database. A binding
+committed and never applied is invisible here, and blueprint-mount-check is what proves the mount.
+
+SEVEN MUTATIONS WERE RUN AGAINST THE REAL ENCRYPTED BLUEPRINT before this half was considered done, each
+one applied to the live file, checked, and restored from git: binding deleted; binding left in place but
+repointed at another object with !KeyOf; wrong group bound; a second group bound alongside the right one;
+policy_engine_mode removed; policy_engine_mode set to `all`; and the application's identifier slug moved.
+All seven fail the gate and the untouched tree passes it. The second of those is the one worth naming - a
+binding that points at the wrong application still looks like a binding to anyone reading the file, and it
+gates nothing.
+
 Fixtures may be plaintext; real secrets are sops-encrypted. A file that looks encrypted but does not
 decrypt is reported, never silently skipped.
 """
@@ -118,6 +138,68 @@ SCOPE_PREFIX = "goauthentik.io/providers/oauth2/scope-"
 # here (redisSimple and redisOperator are both off), so nothing outside this file can see whether the
 # URL in the Secret actually names it.
 REDIS_HOST = "sure-redis"
+# The Application is not decoration. Under issuer_mode: per_provider its slug IS the issuer path, and it
+# is the object a policy binding attaches to, so the OIDC contract and the whole admission decision both
+# hang off this one blueprint entry.
+APP_MODEL = "authentik_core.application"
+APP_SLUG = "sure"
+BINDING_MODEL = "authentik_policies.policybinding"
+GROUP_MODEL = "authentik_core.group"
+# Written out on the Application rather than left at its default, for the reason grafana-oidc-check and
+# the tesla outpost blueprint give: a security decision should not live in a default a release is free to
+# change, and under `all` two bindings demand membership of both groups at once.
+POLICY_ENGINE_MODE = "any"
+# The reviewed admission set. `titan-family` is the group that answers "may this person reach the app at
+# all" (apply/50-apps/auth/identity-blueprint.yaml). The per-app admin groups decide who administers
+# Grafana, Mealie and open-webui and say nothing about Sure, so none of them belongs here.
+ADMISSION_GROUPS = {"titan-family"}
+
+
+def find_value(tag, model, key):
+    """Value of a rebuilt `!Find [model, [key, value]]` tag, or None if this is not that shape.
+
+    `load_tolerating_tags` turns an authentik tag into a plain list - `["!Find", model, [key, val]]` -
+    because PyYAML's safe loader rejects the tag outright. Matching the rebuilt structure rather than
+    the raw text is what stops this passing when someone writes the same lookup with the arguments
+    swapped or the inner pair flattened. Same helper, same shape, as vikunja-check's and
+    grafana-oidc-check's.
+    """
+    if not (isinstance(tag, list) and len(tag) == 3 and tag[0] == "!Find"):
+        return None
+    if tag[1] != model or not isinstance(tag[2], list) or len(tag[2]) != 2 or tag[2][0] != key:
+        return None
+    return tag[2][1]
+
+
+def keyof(value):
+    """The name inside a rebuilt `!KeyOf NAME`, or None."""
+    if isinstance(value, str) and value.startswith("!KeyOf "):
+        return value.split(None, 1)[1].strip()
+    return None
+
+
+def bindings_for(entries, app_id, slug):
+    """The policybinding entries that target the application, in either reference form.
+
+    A binding names its target as `!KeyOf <local id>` when the target is declared in the same blueprint
+    with an `id`, or as `!Find [authentik_core.application, [slug, ...]]` when it is looked up. Matching
+    only one form means rewriting the other silently detaches the binding from the application it was
+    gating - and a detached binding still looks like a binding in the file.
+
+    `app_id` is guarded rather than compared bare: a missing `id` yields None, and `keyof()` returning
+    None for a target that is not a recognised shape would otherwise match it and pull in every binding
+    in the blueprint.
+    """
+    out = []
+    for e in entries or []:
+        if e.get("model") != BINDING_MODEL:
+            continue
+        target = (e.get("identifiers") or {}).get("target")
+        if find_value(target, APP_MODEL, "slug") == slug:
+            out.append(e)
+        elif app_id is not None and keyof(target) == app_id:
+            out.append(e)
+    return out
 
 
 def provider_of(entries, name="sure"):
@@ -176,6 +258,9 @@ def main():
     # makes the mount check the only thing standing between "committed" and "applied".
     bp = find(docs, "Secret", "authentik-sure-blueprint", "auth")
     rprov = None
+    # Pre-bound for the same reason rprov is: if the Secret has no `sure.yaml` key the block that would
+    # bind them never runs, and the checks below must report that rather than raise NameError.
+    bp_entries = []
     if bp is None:
         fail("no Secret authentik-sure-blueprint in namespace auth - the blueprint is not in the tree")
     else:
@@ -262,6 +347,56 @@ def main():
                     if m.group(1) not in ids:
                         fail(f"the blueprint uses fk: {m.group(1)}, resolvable only against an id: in the "
                              "same blueprint. Cross-object references must use !Find or !Get.")
+
+        # --- who may reach Sure at all ---------------------------------------------------------
+        # Checked as an exact set, and see the docstring: with no binding the engine admits every
+        # authenticated account, and Sure's JIT turns any of them into a user with a family. Nothing
+        # in this file looked at any of it before 2026-12-17, which is why the binding could have been
+        # deleted in a commit that touched nothing else and gone unnoticed.
+        rapp = next((e for e in bp_entries
+                     if e.get("model") == APP_MODEL
+                     and (e.get("identifiers") or {}).get("slug") == APP_SLUG), None)
+        if rapp is None and bp_entries:
+            # `and bp_entries` so a Secret with no `sure.yaml` key, or a blueprint with no entries, is
+            # reported once by the check that actually names it rather than twice, with the second
+            # message pointing at the wrong file.
+            fail(f"the blueprint declares no {APP_MODEL} with slug {APP_SLUG!r}. Under issuer_mode: "
+                 f"per_provider the application's slug IS the issuer path {ISSUER}, and it is what a "
+                 "policy binding attaches to, so with none in the blueprint neither the issuer nor the "
+                 "admission set can be checked")
+        elif rapp is not None:
+            rapp_attrs = rapp.get("attrs") or {}
+            if rapp_attrs.get("slug") != APP_SLUG:
+                fail(f"the blueprint's application attrs.slug is not {APP_SLUG!r} while its identifier "
+                     f"slug is. The identifier decides which row is updated and the attrs decide what "
+                     "is written to it, so the issuer authentik publishes stops matching the "
+                     f"{ISSUER} Sure is configured with and every login fails on a token from an "
+                     "issuer Sure never configured")
+            mode = rapp_attrs.get("policy_engine_mode")
+            if mode != POLICY_ENGINE_MODE:
+                fail(f"the {APP_SLUG} application's policy_engine_mode is {mode!r}, expected "
+                     f"{POLICY_ENGINE_MODE!r}. One binding behaves the same either way, which is "
+                     "exactly why it is pinned: the day a second binding is added under `all`, the two "
+                     "rows demand membership of both groups at once and lock out everyone the set was "
+                     "written to admit")
+            bindings = bindings_for(bp_entries, rapp.get("id"), APP_SLUG)
+            groups = sorted({g for e in bindings
+                             for g in [find_value((e.get("attrs") or {}).get("group"),
+                                                  GROUP_MODEL, "name")]
+                             if g})
+            if not bindings:
+                fail(f"the blueprint binds no policy to the {APP_SLUG} application. With no binding "
+                     "authentik's policy engine admits every authenticated account, and behind it "
+                     "AUTH_JIT_MODE=create_and_link plus ALLOWED_OIDC_DOMAINS gives any identity in "
+                     "that domain list a Sure user and a fresh family on its first sign-in. This "
+                     "binding is the entire admission decision for the instance")
+            elif groups != sorted(ADMISSION_GROUPS):
+                fail(f"the blueprint binds the {APP_SLUG} application to {groups}, expected exactly "
+                     f"{sorted(ADMISSION_GROUPS)} - missing "
+                     f"{sorted(set(ADMISSION_GROUPS) - set(groups))}, extra "
+                     f"{sorted(set(groups) - set(ADMISSION_GROUPS))}. Either direction changes who may "
+                     "sign in. If the change was deliberate, change ADMISSION_GROUPS in this script in "
+                     "the same commit so the decision is reviewed twice")
 
         # --- one credential, two files ---------------------------------------------------------
         # authentik reads the client_secret from the blueprint, Sure from sure-secrets.yaml. Nothing
