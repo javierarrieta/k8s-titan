@@ -44,16 +44,17 @@ data:
     # WHY MEMBERSHIP IS DIRECT AND NOT INHERITED
     # Authentik has group parentage, and the docs say "Members of children groups are effective
     # members of the parent group" - which invites one shared admin group with four per-app groups
-    # as its children. That does not work for what these groups are for, and the reason is in the
-    # source rather than in the prose. The `groups` OIDC claim is emitted by authentik's own managed
-    # profile scope mapping (blueprints/system/providers-oauth2.yaml:44 at the pinned 2026.8.5:
+    # as its children. A group policy binding DOES see ancestors: it evaluates
+    # `request.user.all_groups()` (`groups.all().with_ancestors()`, core/models.py:416-418 at the
+    # pinned 2026.8.7; policies/engine.py:239-244). That is also what `all_roles()` and
+    # `is_superuser` use, so nesting grants whatever Roles are bound to the parent, not just access
+    # to one app. The `groups` OIDC claim is different: it is emitted by authentik's managed profile
+    # scope mapping (blueprints/system/providers-oauth2.yaml:44 at 2026.8.7:
     # `"groups": [group.name for group in request.user.groups.all()]`), and `User.groups` is the
-    # plain M2M. Ancestors are added only by `User.all_groups()` (core/models.py:416 at the same
-    # tag, `self.groups.all().with_ancestors()`), which is what `is_superuser` and role resolution
-    # use -
-    # not the claim. So parentage propagates superuser-ness and roles, and does NOT propagate into
-    # a token. Per-app groups therefore mean per-app membership lists; that is the price of the
-    # split, and it is stated here rather than discovered during an incident.
+    # plain M2M, so ancestors never enter a token. A member admitted by inheritance would therefore
+    # pass the binding and still carry no group in the claim (the role-driver gap), which is why
+    # membership stays direct and a wider audience is a second binding on the application. That is
+    # the price of the split, and it is stated here rather than discovered during an incident.
     #
     # PROVEN APPLIED, 2026-10-28. The worker created the instance and applied it at 16:50:37Z from
     # `mounted/cm-authentik-identity-blueprint/identity.yaml` and the BlueprintInstance status is
@@ -117,9 +118,33 @@ data:
       # flows — there is no allow-groups flow to swap in — and it is that same flow which evaluates
       # the bindings on the application. So the gate is a binding, not a flow.
       #
-      # WHAT IT CANNOT DO: PARENTAGE. authentik's `groups` claim is the flat M2M and its group policy
-      # binding is flat too, so making titan-family a PARENT of an app's admin group grants nothing.
-      # Membership has to be direct, added per group.
+      # WHAT PARENTAGE DOES AND DOES NOT DO - and this paragraph used to state the first half wrongly.
+      # It claimed the group policy binding was flat, "so making titan-family a PARENT of an app's admin
+      # group grants nothing". Read against the pin, that is false. The two paths disagree:
+      #
+      #   the `groups` OIDC claim  - `request.user.groups.all()`, the flat M2M, no ancestors
+      #                              (blueprints/system/providers-oauth2.yaml:44 at 2026.8.7)
+      #   a group policy binding   - `request.user.all_groups()`, which is
+      #                              `groups.all().with_ancestors()` (policies/engine.py:239-244 and
+      #                              core/models.py:416-418, both at 2026.8.7)
+      #
+      # So inheritance DOES satisfy a binding, and it runs child to parent: a member of a child group is
+      # an effective member of the parent for admission purposes. Nesting is still the wrong tool here,
+      # for three reasons, and the conclusion is unchanged even though the mechanism was:
+      #
+      #   1. The direction needed is the backwards one. To make family members satisfy an app's binding
+      #      on a per-app group, titan-family would have to be the CHILD of that group - which states
+      #      the relationship inverted and costs the next reader an evening.
+      #   2. `all_groups()` also feeds `all_roles()` and `is_superuser` resolution, so a nest grants
+      #      whatever Roles are bound to the parent, not just the one app.
+      #   3. The claim stays flat. A member admitted by inheritance would pass the binding and still
+      #      carry no group in its token - so when a per-app role driver reads the claim (OpenCloud's
+      #      parked `oidc` flip, apply/50-apps/opencloud/opencloud.yaml:410-417), the gate says yes and
+      #      the role says no, behind a login page that looks healthy.
+      #
+      # So: membership is direct, and a wider audience is a SECOND BINDING on the application, not a
+      # parent. That is what the tesla outpost does with its three-group union
+      # (apply/50-apps/auth/tesla-outpost-blueprint.yaml) and what OpenCloud now does with its own three.
       #
       # THE FAILURE MODE IS THE OPPOSITE OF THE ADMIN GROUPS'. A binding naming a group that does not
       # exist DENIES rather than allows, so an app bound only to this group, with this group empty, is

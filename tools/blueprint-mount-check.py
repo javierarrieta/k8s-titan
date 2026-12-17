@@ -43,8 +43,8 @@ asked whether the mount existed. This does, in six directions:
      is not a blueprint mount is legitimate (`authentik-secrets` is in the worker's Secret
      annotation for envFrom, not for blueprints).
   4. BINDING NAMES A GROUP THAT IS NOT DECLARED - a `authentik_policies.policybinding` whose `group`
-     resolves (via `!Find [authentik_core.group, [name, X]]`) to a name no blueprint in this tree
-     declares. This is the same class of error as `release-secrets` and `secret-refs`, one object type
+     resolves (via `!Find [authentik_core.group, [name, X]]` or a same-blueprint `!KeyOf <id>`) to a
+     name no blueprint in this tree declares. This is the same class of error as `release-secrets` and `secret-refs`, one object type
      further on, and it is worse than a typo in a role expression: a binding naming a group that does
      not exist DENIES rather than allows, so the app it is bound to silently stops admitting people -
      including, if it is the only binding, the person who wrote it. Found by reading the bindings
@@ -78,8 +78,10 @@ Honest limits, stated because a gate that overstates itself gets trusted too muc
   * Bindings are read from the templates, not from the mounted Secrets, because the Secrets are
     ciphertext. So this proves the template is coherent, not that the mounted Secret matches it -
     `scripts/rerender-authentik-blueprint.sh` with no `--write` is the tool that proves that half.
-  * A `!Find` on a group by anything other than `name` is reported rather than guessed at, because a
-    gate that cannot resolve a reference must say so instead of assuming it resolved.
+  * A group reference is resolved only through `!Find [authentik_core.group, [name, X]]` or a
+    `!KeyOf <id>` naming a group declared in the same blueprint; anything else is reported rather
+    than guessed at, because a gate that cannot resolve a reference must say so instead of assuming
+    it resolved.
   * A binding that references a `policy:` or a `user:` instead of a `group:` is out of scope and is
     skipped silently; only group references have a declaration in this tree to check against.
 
@@ -136,6 +138,9 @@ TagTolerantLoader.add_multi_constructor("!", lambda loader, suffix, node: None)
 TagTolerantLoader.add_constructor(
     "!Find", lambda loader, node: loader.construct_sequence(node)
 )
+TagTolerantLoader.add_constructor(
+    "!KeyOf", lambda loader, node: ["!KeyOf", loader.construct_scalar(node)]
+)
 
 
 def blueprint_entries(value):
@@ -164,18 +169,24 @@ def blueprint_entries(value):
     return None
 
 
-def group_reference(ref):
-    """The group name a `!Find [authentik_core.group, [name, X]]` resolves to.
+def group_reference(ref, local_group_ids=None):
+    """The group name a `!Find` or same-blueprint `!KeyOf` group reference resolves to.
 
     Returns (name, None) on success, (None, reason) when it cannot be resolved - and an unresolved
-    reference is reported, never assumed to be fine.
+    reference is reported, never assumed to be fine. `local_group_ids` maps the `id:` handles of
+    group entries in this same blueprint to their names; a `!KeyOf` to anything else is unresolved.
     """
-    if not isinstance(ref, list) or len(ref) != 2:
-        return None, "not a !Find [model, [key, value]] pair"
+    if isinstance(ref, (list, tuple)) and len(ref) == 2 and ref[0] == "!KeyOf":
+        name = (local_group_ids or {}).get(ref[1])
+        if name is None:
+            return None, f"!KeyOf {ref[1]!r} does not name a group declared in this same blueprint"
+        return name, None
+    if not isinstance(ref, (list, tuple)) or len(ref) != 2:
+        return None, "not a !Find [model, [key, value]] pair or !KeyOf <id>"
     model, pair = ref
     if model != GROUP_MODEL:
         return None, f"!Find targets {model!r}, not {GROUP_MODEL!r}"
-    if not isinstance(pair, list) or len(pair) != 2:
+    if not isinstance(pair, (list, tuple)) or len(pair) != 2:
         return None, "!Find selector is not a [key, value] pair"
     key, name = pair
     if key != "name":
@@ -401,24 +412,31 @@ def main():
         entries = blueprint_entries(src)
         if not entries:
             continue
+        local_group_ids = {}
+        for entry in entries:
+            if not isinstance(entry, dict) or entry.get("model") != GROUP_MODEL:
+                continue
+            attrs = entry.get("attrs") or {}
+            ids = entry.get("identifiers") or {}
+            gname = ids.get("name") or attrs.get("name")
+            if isinstance(gname, str) and gname:
+                declared.add(gname)
+                if entry.get("id"):
+                    local_group_ids[entry.get("id")] = gname
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
-            model = entry.get("model")
+            if entry.get("model") != BINDING_MODEL:
+                continue
             attrs = entry.get("attrs") or {}
             ids = entry.get("identifiers") or {}
-            if model == GROUP_MODEL:
-                gname = ids.get("name") or attrs.get("name")
-                if isinstance(gname, str) and gname:
-                    declared.add(gname)
-            elif model == BINDING_MODEL:
-                ref = attrs.get("group", ids.get("group"))
-                if ref is None:
-                    # A `policy:` or `user:` binding. Out of scope: only group references have a
-                    # declaration in this tree to check against.
-                    continue
-                name, why = group_reference(ref)
-                bindings.append((where, name, why))
+            ref = attrs.get("group", ids.get("group"))
+            if ref is None:
+                # A `policy:` or `user:` binding. Out of scope: only group references have a
+                # declaration in this tree to check against.
+                continue
+            name, why = group_reference(ref, local_group_ids)
+            bindings.append((where, name, why))
 
     if templates and not bindings:
         failures.append(

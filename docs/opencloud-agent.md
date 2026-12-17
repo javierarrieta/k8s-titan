@@ -43,7 +43,9 @@ validators (`authentik/core/models.py` on `main`, checked 2026-12-17), so Django
 ## Minting (once, all in UIs)
 
 1. **authentik** → create user `techdelivery_agent` (regular internal user), set a temporary
-   password. No groups, no roles.
+   password, and add it to `opencloudUser`. No roles. The OpenCloud Application's admission
+   bindings require membership of `titan-family`, `opencloudUser`, or `opencloudAdmin` before the
+   interactive OIDC login in step 2 is authorized, independent of the role driver.
 2. **Log in at `files.titan.arrieta.eu` as `techdelivery_agent`.** Autoprovisioning
    (`PROXY_AUTOPROVISION_ACCOUNTS=true`) creates its Personal space. Note the account UUID on the
    **Preferences** page — see the username note below.
@@ -87,8 +89,9 @@ the password.
 - **Do not rename the user in authentik.** OpenCloud keys accounts on `preferred_username` (the
   trade recorded in the header of `apply/50-apps/auth/opencloud-blueprint.yaml`): a rename makes
   OpenCloud see a brand-new account and the old one keeps its files.
-- **The role-driver flip will touch this.** `PROXY_ROLE_ASSIGNMENT_DRIVER` is `default` today
-  (`opencloud.yaml:418`); the parked flip to `oidc` refuses login for users in no
-  `opencloudUser`/`opencloudAdmin` group. When that flip happens, `techdelivery_agent` needs
-  `opencloudUser` membership — and whether app-token auth is affected the same way interactive OIDC
-  login is has not been measured. Re-check `docs/opencloud-admin.md` before then, not after.
+- **Interactive login requires group admission.** The OpenCloud Application's policy bindings
+  (`apply/50-apps/auth/opencloud-blueprint.yaml`) admit only `titan-family`, `opencloudUser`, and
+  `opencloudAdmin`, so `techdelivery_agent` must be in `opencloudUser` before any minting or rotation
+  login. `PROXY_ROLE_ASSIGNMENT_DRIVER` is `default` today (`opencloud.yaml:418`); the parked flip to
+  `oidc` changes role assignment as well, and whether app-token auth is affected the same way has not
+  been measured. Re-check `docs/opencloud-admin.md` before that flip, not after.
