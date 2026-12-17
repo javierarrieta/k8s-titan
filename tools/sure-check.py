@@ -90,6 +90,15 @@ All seven fail the gate and the untouched tree passes it. The second of those is
 binding that points at the wrong application still looks like a binding to anyone reading the file, and it
 gates nothing.
 
+THE EXACT SET IS OVER GROUPS, BUT EVERY BINDING ROW IS INSPECTED. A binding that names a `user` or
+`policy` instead of a group, or a group through a form other than the reviewed `!Find [group, [name,
+...]]`, would be invisible to a comprehension over resolved group names - and under `policy_engine_mode:
+any` any binding admits its subject. An entry with `state: absent` still looks present in the file and
+deletes its row on apply, so the application and every matching binding must not be absent. Two more
+mutations are covered by these row-shape checks: a second binding targeting the application with an
+`attrs.user` instead of a group, and the existing binding's `state` changed to `absent` while its
+`attrs.group` is left in place. Both used to pass while widening or reopening access.
+
 Fixtures may be plaintext; real secrets are sops-encrypted. A file that looks encrypted but does not
 decrypt is reported, never silently skipped.
 """
@@ -189,6 +198,9 @@ def bindings_for(entries, app_id, slug):
     `app_id` is guarded rather than compared bare: a missing `id` yields None, and `keyof()` returning
     None for a target that is not a recognised shape would otherwise match it and pull in every binding
     in the blueprint.
+
+    Rows with `state: absent` are returned deliberately so the caller can reject them; filtering them
+    here would turn a deletion into an unreviewed pass.
     """
     out = []
     for e in entries or []:
@@ -366,6 +378,11 @@ def main():
                  "admission set can be checked")
         elif rapp is not None:
             rapp_attrs = rapp.get("attrs") or {}
+            rapp_state = rapp.get("state")
+            if rapp_state not in (None, "present"):
+                fail(f"the {APP_SLUG} application entry has state {rapp_state!r}, expected present. An "
+                     "absent entry deletes the row it identifies while still carrying the attrs below, "
+                     "so the binding checks would be reading an object authentik no longer has")
             if rapp_attrs.get("slug") != APP_SLUG:
                 fail(f"the blueprint's application attrs.slug is not {APP_SLUG!r} while its identifier "
                      f"slug is. The identifier decides which row is updated and the attrs decide what "
@@ -380,10 +397,30 @@ def main():
                      "rows demand membership of both groups at once and lock out everyone the set was "
                      "written to admit")
             bindings = bindings_for(bp_entries, rapp.get("id"), APP_SLUG)
-            groups = sorted({g for e in bindings
-                             for g in [find_value((e.get("attrs") or {}).get("group"),
-                                                  GROUP_MODEL, "name")]
-                             if g})
+            groups = []
+            for binding in bindings:
+                b_state = binding.get("state")
+                if b_state not in (None, "present"):
+                    fail(f"a policy binding targeting the {APP_SLUG} application has state {b_state!r}, "
+                         "expected present. An absent entry deletes the matching binding on apply "
+                         "while still looking bound in the file")
+                b_attrs = binding.get("attrs") or {}
+                unexpected = sorted(set(b_attrs) - {"group"})
+                if unexpected:
+                    fail(f"a policy binding targeting the {APP_SLUG} application sets attrs "
+                         f"{unexpected}. Only `group` is reviewed; a user/policy binding admits a "
+                         "subject outside the reviewed group set, and under policy_engine_mode: any "
+                         "any binding grants access")
+                group = find_value(b_attrs.get("group"), GROUP_MODEL, "name")
+                if group is None:
+                    fail(f"a policy binding targeting the {APP_SLUG} application has attrs.group "
+                         f"{b_attrs.get('group')!r}, which does not resolve as !Find [{GROUP_MODEL}, "
+                         "[name, <group>]]. Only that reviewed reference is followed; !KeyOf or a pk "
+                         "lookup is another admission subject and must not be silently dropped from "
+                         "the exact-set check")
+                else:
+                    groups.append(group)
+            groups = sorted(set(groups))
             if not bindings:
                 fail(f"the blueprint binds no policy to the {APP_SLUG} application. With no binding "
                      "authentik's policy engine admits every authenticated account, and behind it "
