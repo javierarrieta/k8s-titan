@@ -77,6 +77,49 @@ spec:
     parameters:
       archive_mode: "on"
       archive_timeout: "1h"
+      # PREVENTIVE. PostgreSQL 18's asynchronous I/O deadlocks on cold start, and this
+      # cluster runs the same image that is known to do it.
+      #
+      # Measured on k8s-techdelivery on 2026-12-15, which runs the identical
+      # ghcr.io/cloudnative-pg/postgresql:18.6 with operator 1.30.2. Five consecutive
+      # cold starts, five lockouts: crash recovery completes, the log says
+      # `database system is ready to accept connections`, and then every connection -
+      # the CNPG instance manager, psql as superuser, everything - hangs forever. All
+      # 410 postgres processes end up in epoll_wait and max_connections is consumed, so
+      # the database reports itself healthy while being unreachable by anyone, including
+      # the operator that would have to repair it.
+      #
+      # Backtrace of a stuck backend (stack walk of /proc/<pid>/mem, return addresses
+      # resolved against the shipped binary):
+      #
+      #   ClientAuthentication -> hba_getauthmethod -> get_role_oid
+      #     -> systable_getnext -> read_stream_next_buffer
+      #     -> WaitReadBuffers -> WaitLatch -> WaitEventSetWait -> epoll_wait
+      #
+      # Authentication blocks reading pg_authid, that read goes through PG 18's
+      # read_stream, and the completion never arrives. The `io worker` processes are
+      # alive and idle: backends wait on the workers, the workers wait for work.
+      # Same class as upstream BUG #19792 (18.6) and the 2026-12-06 io_method=worker
+      # report; the blamed commit is the AIO introduction itself (247ce06b).
+      #
+      # WHY THIS IS NOT SELF-HEALING, which is the whole reason to take the restart now
+      # rather than wait: CNPG owns these Pods directly (there is no StatefulSet; the
+      # Cluster CR is the Pod's owner), so a parameters change does not mutate a Pod
+      # template and cannot trigger a kubelet rollout. The operator decides the restart
+      # itself, and it decides by asking the instance manager at /pg/status - which
+      # requires a local Postgres connection, which is exactly what hangs. Observed on
+      # techdelivery: `Cannot extract Pod status` / `Failed to extract instance status
+      # from ready instances` every 10s, forever. A deadlocked cluster cannot ask for
+      # help. On this cluster the fix has to be applied while it is still healthy.
+      #
+      # io_method=sync is the documented escape hatch: AIO off, reads execute
+      # synchronously in the backend as in PG 17. Read streams and IO combining still
+      # apply, so the cost is modest. Postmaster context, so CNPG will restart the
+      # primary to apply it - a short, chosen blip now instead of an unchosen one later.
+      #
+      # Confirmed effective on techdelivery after the restart: 0 stuck backends and 0
+      # `too many clients` where every previous cold start produced hundreds.
+      io_method: "sync"
   # The second backup destination, and the reason spec 11.3's PV-backup override stops
   # being uncompensated. WAL archiving becomes continuous the moment a barmanObjectStore
   # exists; this block is the whole archive path (spec 7.1).
