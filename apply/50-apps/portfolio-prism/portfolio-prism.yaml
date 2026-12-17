@@ -35,6 +35,12 @@
 # M8 adds `POST /api/assets/resolve-identity`, reachable through the `/api` Prefix above and gated by
 # nothing but the app's own session — see the backend image entry.
 #
+# AND AGAIN AT v0.1.0-M10, WITH THE SAME RESULT: `frontend/nginx.conf` is byte-identical M9 -> M10,
+# so the proxied set is still /api, /api-docs, /auth and /mcp and the Ingress reaches no path through
+# nginx that it did not reach before. What changed on a route is a query parameter, not a path:
+# `GET /api/portfolios/<id>/tax-summary` gains `kinds=` and the MCP tax-report tool gains the same
+# optional argument — see the backend image entry.
+#
 # WHY IT IS HERE AT ALL, AND WHY `apps`
 # It passes §3.1 of docs/superpowers/specs/2026-10-19-titan-app-scale-out-design.md on the hard list:
 # no own Certificate (the wildcard already serves the apex and `apps` is already on the Reflector
@@ -176,6 +182,15 @@ spec:
           # check.py` enforces both halves: it refuses `:latest` and refuses two containers on
           # different tags, so this is a gate rather than a habit.
           #
+          # v0.1.0-M10 is the frontend release: the printable statement prints bare money amounts
+          # (currency symbol only in the headline cards and once in the run-context line), the shell
+          # goes responsive at 375px and 1024px, tabs become addressable URLs (`?tab=<id>`) with the
+          # selected portfolio remembered in localStorage and a 401 stashing the return path in
+          # sessionStorage, and the Backup cards and preview panel get spacing and width fixes. It
+          # also carries the UI half of the tax-report change: a "Show open lots (unrealized)"
+          # checkbox driving the new `kinds` query parameter, hiding the mark columns on a
+          # realized-only payload. None of it touches the nginx surface — see the header.
+          #
           # v0.1.0-M9 is the frontend release: the printable statement finally gets a screen
           # stylesheet (it was the only screen with none, so its design existed only in print.css), a
           # `<tfoot>` totals row printing the payload's own totals rather than a sum of rows,
@@ -193,7 +208,7 @@ spec:
           # app repo compared the `dist/` produced by the two builders file-by-file and it was identical,
           # so the served bundle changed only where M7 changed the app: the asset delete confirm and the
           # performance axis. See the backend entry for the release as a whole.
-          image: ghcr.io/javierarrieta/portfolio-prism/frontend:v0.1.0-M9
+          image: ghcr.io/javierarrieta/portfolio-prism/frontend:v0.1.0-M10
           ports:
             - name: http
               containerPort: 80
@@ -229,6 +244,33 @@ spec:
             periodSeconds: 20
 
         - name: backend
+          # v0.1.0-M10, kept aligned with the frontend above, and a ROUTINE BUMP by every measure
+          # this file has ever checked — each one re-run at the tags rather than read off the
+          # release notes: `migrations/` is byte-identical M9 -> M10 (`0009` is still the last,
+          # and it has already run — the cluster has been on M9 and Ready since #382), so
+          # `sqlx::migrate!` finds nothing to do and the 0009 rollback hazard is untouched by this
+          # bump; the set of `std::env::var("...")` names the backend reads is identical at both
+          # tags, so the env list below is still the whole configuration surface and nothing new
+          # appears here; `frontend/nginx.conf` is byte-identical, so the public surface enumerated
+          # at the top of this file is unchanged; and the Rocket PATH set is identical — no route
+          # appears, moves or disappears. The one route that changed shape is
+          # `GET /api/portfolios/<id>/tax-summary`, which gains a `kinds=` query parameter
+          # (comma-separated `SOLD_LOT`, `OPEN_LOT`, `UNMATCHED`; absent means the realized pair),
+          # reachable through the `/api` Prefix and gated by the app's own session like the rest of
+          # it. `agent/tools.rs` still declares eleven MCP tools — the count named under
+          # AGENT_MCP_MOUNT is still the count that ships: the tax-report tool gains the same
+          # optional `kinds` argument, parsed by the same function as the route so the two surfaces
+          # cannot drift, defaulting to realized-only.
+          #
+          # WHAT M10 CHANGES BEHAVIOURALLY: the tax report defaults to realized rows (`OPEN_LOT`
+          # rows are unrealized positions the report no longer lists unless asked), JSON, CSV, the
+          # screen and the MCP tool all answer the same selection, and a realized-only report no
+          # longer asks the FX provider for a rate at the window end when it resolves no market
+          # mark — so a stale valuation-date tail cannot turn an otherwise cached report into a
+          # provider call or an outage. ROLLBACK IS THE ORDINARY KIND: `kubectl rollout undo` to
+          # M9 is safe, because no migration separates the two tags — unlike the M8 roll this file
+          # documented, whose rollback was a nuke.
+          #
           # v0.1.0-M9, kept aligned with the frontend above. M9 itself adds no migration and no
           # backend behaviour — but landing it lands v0.1.0-M8 too, and M8 is the largest release in
           # the project and the only irreversible one. READ THE BLOCK BELOW BEFORE THIS MERGES: in a
@@ -453,7 +495,7 @@ spec:
           # rewriting it into the provider's form is named there as the fix that must not be tried.
           # v0.1.0-M8 removes one of those four jobs: `historical_prices` is dropped by 0009 and closes
           # are keyed by asset from there on. The other three jobs, and the warning, are unchanged.
-          image: ghcr.io/javierarrieta/portfolio-prism/backend:v0.1.0-M9
+          image: ghcr.io/javierarrieta/portfolio-prism/backend:v0.1.0-M10
           ports:
             # NOT named `http`. Named ports must be unique within a pod, and the Service below
             # resolves `targetPort: http`; two containers both calling their port `http` (8000 here,
