@@ -813,7 +813,9 @@ observability-oidc-check:
 # own Secret, and the HelmRelease must mount it — mounting is not applying, and docs/authentik-runbook.md
 # §5 is what that costs. It also rejects the two app defaults that turn a working login into a silent
 # 403: OAUTH_ROLES_CLAIM not being `groups`, and OAUTH_ALLOWED_ROLES left at `user,admin`, which matches
-# no authentik group name. Reads Secrets, so a local gate, not a CI one.
+# no authentik group name. And it asserts the Application's admission bindings (`titan-family` |
+# `titan-openwebui-admins`, exactly, under `policy_engine_mode: any`): with no binding authentik admits
+# every authenticated account. Reads Secrets, so a local gate, not a CI one.
 open-webui-oidc-check:
 	@python3 tools/open-webui-oidc-check.py --root apply
 
