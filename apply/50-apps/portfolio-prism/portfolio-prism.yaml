@@ -41,6 +41,12 @@
 # `GET /api/portfolios/<id>/tax-summary` gains `kinds=` and the MCP tax-report tool gains the same
 # optional argument — see the backend image entry.
 #
+# AND AGAIN AT v0.1.0-M11, WITH THE SAME RESULT: the M10 -> M11 diff is 22 files and
+# `frontend/nginx.conf` is not one of them, so the proxied set is still /api, /api-docs, /auth and
+# /mcp and no path appears or moves. What M11 changes is how an existing payload renders — the tax
+# report's `buy_date` was already in the M10 response — and the only backend source diff is one doc
+# comment; see the backend image entry.
+#
 # WHY IT IS HERE AT ALL, AND WHY `apps`
 # It passes §3.1 of docs/superpowers/specs/2026-10-19-titan-app-scale-out-design.md on the hard list:
 # no own Certificate (the wildcard already serves the apex and `apps` is already on the Reflector
@@ -182,6 +188,17 @@ spec:
           # check.py` enforces both halves: it refuses `:latest` and refuses two containers on
           # different tags, so this is a gate rather than a habit.
           #
+          # v0.1.0-M11 is the frontend release, and both of its fixes are frontend: the tax report's
+          # single date column splits into Sell Date and Buy Date, so a sold-lot row reads as a matched
+          # pair instead of a sale whose basis came from nowhere (the payload already carried `buy_date`
+          # at M10; no API behavior changed), and both columns print date-only through `formatDate` —
+          # retiring the local-zone day shift that read a `2026-10-01T00:00:00Z` payload date as
+          # September 30 west of UTC. The second fix is the figure columns: money, quantities and
+          # percentages are right-aligned in five tables, and each column sets its own scale
+          # (`CRYPTO_UNITS` replaces `CRYPTO_SYMBOLS` and carries per-unit precision; `columnScale`
+          # clamps to the widest value the column actually holds), which is what stops a 0.0012 SOL
+          # balance printing as `SOL 0.00`. None of it touches the nginx surface — see the header.
+          #
           # v0.1.0-M10 is the frontend release: the printable statement prints bare money amounts
           # (currency symbol only in the headline cards and once in the run-context line), the shell
           # goes responsive at 375px and 1024px, tabs become addressable URLs (`?tab=<id>`) with the
@@ -208,7 +225,7 @@ spec:
           # app repo compared the `dist/` produced by the two builders file-by-file and it was identical,
           # so the served bundle changed only where M7 changed the app: the asset delete confirm and the
           # performance axis. See the backend entry for the release as a whole.
-          image: ghcr.io/javierarrieta/portfolio-prism/frontend:v0.1.0-M10
+          image: ghcr.io/javierarrieta/portfolio-prism/frontend:v0.1.0-M11
           ports:
             - name: http
               containerPort: 80
@@ -244,6 +261,22 @@ spec:
             periodSeconds: 20
 
         - name: backend
+          # v0.1.0-M11, kept aligned with the frontend above, and the most routine bump this file has
+          # recorded: the M10 -> M11 diff is 22 files and exactly one of them is backend — a one-line
+          # doc comment in `schemas.rs` (a `SellPnlModal.tsx` line reference), with the OpenAPI
+          # document moving with it. Verified at the tags (`gh api compare/v0.1.0-M10...v0.1.0-M11`)
+          # rather than read off the release notes: `migrations/` is untouched (`0009` is still the
+          # last and has already run), so `sqlx::migrate!` finds nothing to do; the env-var set, the
+          # Rocket PATH set and the eleven MCP tools are unchanged because no executable backend line
+          # changed; `frontend/nginx.conf` is untouched, so the public surface at the top of this file
+          # is unchanged. The backend image is rebuilt for tag hygiene, not behavior. ROLLBACK IS THE
+          # ORDINARY KIND: `kubectl rollout undo` to M10 is safe — no migration separates the two tags.
+          # The one thing this bump could not verify at the notes turned out to be the notes themselves:
+          # the release was published while its own image build was still running, so the plain
+          # `backend:v0.1.0-M11` tag did not exist for the first ten minutes after the release did —
+          # only `-amd64`. The tag was confirmed live (multi-arch index, amd64 + arm64) before this
+          # line was written, and the same check on `frontend:v0.1.0-M11` passed.
+          #
           # v0.1.0-M10, kept aligned with the frontend above, and a ROUTINE BUMP by every measure
           # this file has ever checked — each one re-run at the tags rather than read off the
           # release notes: `migrations/` is byte-identical M9 -> M10 (`0009` is still the last,
@@ -495,7 +528,7 @@ spec:
           # rewriting it into the provider's form is named there as the fix that must not be tried.
           # v0.1.0-M8 removes one of those four jobs: `historical_prices` is dropped by 0009 and closes
           # are keyed by asset from there on. The other three jobs, and the warning, are unchanged.
-          image: ghcr.io/javierarrieta/portfolio-prism/backend:v0.1.0-M10
+          image: ghcr.io/javierarrieta/portfolio-prism/backend:v0.1.0-M11
           ports:
             # NOT named `http`. Named ports must be unique within a pod, and the Service below
             # resolves `targetPort: http`; two containers both calling their port `http` (8000 here,
