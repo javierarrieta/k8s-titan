@@ -216,6 +216,26 @@ data:
         attrs:
           is_superuser: false
 
+      # Mealie at meals.titan.arrieta.eu, SECOND mealie group — the third admission path beside
+      # titan-family and titan-mealie-admins, all bound with policy_engine_mode: any in
+      # authentik/blueprints-mealie.yaml. Added 2026-12-20 for logins that are not family and not
+      # mealie admins — the feileacan AI agent's account is the first — so an agent does not have to
+      # ride on titan-family to get in. ADDITIVE, unlike titan-coder-users: an empty
+      # titan-mealie-users denies nobody, because family and the admin group still admit. That is
+      # also why there is no seed-before-merge order to respect here.
+      # Membership is out of band on purpose — the UI, or scripts/seed-authentik-group.sh — and
+      # this entry must NOT grow a `users:` list: `state: present` re-asserts listed attrs on every
+      # discovery pass, so a declared list would silently remove anyone added in the UI at the next
+      # pass (the same mechanism the is_superuser pin above relies on, opposite consequence; see the
+      # header of scripts/seed-authentik-group.sh).
+      - model: authentik_core.group
+        id: titan_mealie_users
+        identifiers:
+          name: titan-mealie-users
+        state: present
+        attrs:
+          is_superuser: false
+
       # Coder at coder.titan.arrieta.eu. Deliberately NOT titan-family: coder provisions whole
       # compute environments on this cluster, so the blast radius of an extra member is a machine,
       # not a dashboard, and the family group is the wrong size for it. Narrower than every other

@@ -115,7 +115,10 @@ entries:
   #
   # This is also what makes Mealie's deliberately-unset `OIDC_USER_GROUP` safe. Unset means "admit any
   # authenticated user", and that was true in the plainest sense until this gate existed; now the only
-  # people who can complete a login are family or admins.
+  # people who can complete a login are family, admins, or members of `titan-mealie-users` (added
+  # 2026-12-20, the third path — for non-family logins like the feileacan agent account, declared in
+  # apply/50-apps/auth/identity-blueprint.yaml). All three bindings are `any`, so the third is purely
+  # additive: an empty `titan-mealie-users` denies nobody and there is no seed-before-merge window.
   #
   # WHAT THIS DOES NOT CHANGE: the ADMIN role inside Mealie still comes from `OIDC_ADMIN_GROUP`, which
   # still names `authentik Admins`. This gate answers "may they reach the app", not "what may they do
@@ -136,3 +139,16 @@ entries:
     state: present
     attrs:
       group: !Find [authentik_core.group, [name, titan-mealie-admins]]
+
+  # The third admission path: `titan-mealie-users`, for logins that are neither family nor mealie
+  # admins — the feileacan AI agent's account is the first member's purpose. Additive beside the two
+  # above (policy_engine_mode: any), so this binding can never lock anyone out, empty or not. The
+  # group is declared in apply/50-apps/auth/identity-blueprint.yaml and this binding depends on that
+  # blueprint having applied, the same cross-blueprint dependency the two bindings above carry.
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !Find [authentik_core.application, [slug, mealie]]
+      order: 2
+    state: present
+    attrs:
+      group: !Find [authentik_core.group, [name, titan-mealie-users]]
