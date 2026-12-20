@@ -125,11 +125,12 @@ HEADER = """# This manifest was generated. DO NOT EDIT by hand; regenerate inste
 # CRDs natively, so the hand-edit is retired rather than carried forward: what follows is the
 # unmodified transform of the upstream release, and `verify` mode is what proves that claim.
 #
-# Before replacing CRDs here, measure the delta. The {version} bump removed zero properties and
-# added four (HelmRelease .spec gained 25 optional fields; GitRepository, OCIRepository and
-# ExternalArtifact each gained one status field), and every CRD serves the same versions as
-# before. Additive is what makes a CRD bump safe; a removal would mean an object this tree
-# declares stops validating, and only the live API server would tell you.
+# Before replacing CRDs here, measure the delta. The v2.10.2 bump shipped CRDs identical to
+# v2.10.1 — only the four controller images moved. The v2.10.1 bump removed zero properties
+# and added four (HelmRelease .spec gained 25 optional fields; GitRepository, OCIRepository
+# and ExternalArtifact each gained one status field), and every CRD serves the same versions
+# as before. Additive is what makes a CRD bump safe; a removal would mean an object this
+# tree declares stops validating, and only the live API server would tell you.
 """
 
 
