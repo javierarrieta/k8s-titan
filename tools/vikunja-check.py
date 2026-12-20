@@ -28,8 +28,8 @@ while the pod reports healthy.
 It also checks the settings whose ABSENCE is a silent failure:
 
   - VIKUNJA_SERVICE_SECRET. Unset, generateServiceSecretIfEmpty() in pkg/config/config.go mints a
-    random one per boot, and every already-issued token dies with the process. With strategy: Recreate
-    that is every deploy logging every session out, with no error anywhere.
+    random one per boot, and every already-issued token dies with the process. That logs every
+    session out on each restart, with no error anywhere.
   - VIKUNJA_AUTH_LOCAL_ENABLED. Defaults to true, which leaves a local password door beside SSO — the
     same call mealie's ALLOW_PASSWORD_LOGIN=false and open-webui's ENABLE_LOGIN_FORM=false record.
   - VIKUNJA_MAILER_ENABLED. Defaults to false, and reminders are already switched on behind it, so the
@@ -489,6 +489,24 @@ def main():
     if dep is None:
         fail("no Deployment vikunja/vikunja")
     else:
+        # --- rollout availability -----------------------------------------------------------------
+        # A single-replica Deployment rolls without downtime only when the new pod must become Ready
+        # before the old one is scaled down. Recreate, or RollingUpdate with maxUnavailable above
+        # zero, kills the only pod first and makes every update a guaranteed outage.
+        strat = ((dep.get("spec") or {}).get("strategy") or {})
+        ru = strat.get("rollingUpdate") or {}
+        if (strat.get("type") or "RollingUpdate") != "RollingUpdate":
+            fail(f"Deployment vikunja/vikunja strategy.type is {strat.get('type')!r}, not RollingUpdate "
+                 "- Recreate kills the only pod before the new one starts, so every update is an outage")
+        if ru.get("maxUnavailable") not in (0, "0"):
+            fail(f"Deployment vikunja/vikunja strategy.rollingUpdate.maxUnavailable is "
+                 f"{ru.get('maxUnavailable')!r}, expected 0 - with one replica any allowance lets the "
+                 "old pod go before the new pod passes /health")
+        if ru.get("maxSurge") not in (1, "1"):
+            fail(f"Deployment vikunja/vikunja strategy.rollingUpdate.maxSurge is "
+                 f"{ru.get('maxSurge')!r}, expected 1 - maxUnavailable: 0 needs the surge pod to have "
+                 "somewhere to start; RWO allows two pods on this single node")
+
         # PUBLICURL is what Vikunja builds its own redirect URI from, so it and the blueprint URI are
         # one fact. A mismatch is refused by authentik and the error names authentik, not Vikunja.
         if env_of(dep, "VIKUNJA_SERVICE_PUBLICURL") not in (f"https://{HOST}", f"https://{HOST}/"):
@@ -596,7 +614,8 @@ def main():
                          "fail with invalid_client, and the two files are edited apart")
             if secret_key(docs, sec_name, "vikunja", "VIKUNJA_SERVICE_SECRET")[0] in (None, ""):
                 fail(f"{sec_name} has no VIKUNJA_SERVICE_SECRET. Without it Vikunja mints a random "
-                     "one per boot and every Recreate logs every session out, with no error anywhere.")
+                     "one per boot and every already-issued token dies with the process, with no "
+                     "error anywhere.")
 
             pw, _ = secret_key(docs, sec_name, "vikunja", "VIKUNJA_DATABASE_PASSWORD")
             # Absent is already the headline failure above — the envFrom predicate demands this key —
