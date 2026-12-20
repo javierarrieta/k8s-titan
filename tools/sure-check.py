@@ -650,9 +650,10 @@ def main():
         for workload in ("web", "worker"):
             wl = values.get(workload) or {}
             ru = (wl.get("strategy") or {}).get("rollingUpdate") or {}
-            if ru.get("maxUnavailable") not in (0, "0", "0%"):
+            mu = ru.get("maxUnavailable")
+            if not isinstance(mu, str) or mu not in ("0", "0%"):
                 fail(f"values.{workload}.strategy.rollingUpdate.maxUnavailable is "
-                     f"{ru.get('maxUnavailable')!r}, expected 0 or '0%' - the chart default of 1 "
+                     f"{mu!r}, expected the string '0%' (or '0') - the chart default of 1 "
                      "takes the only pod down before the replacement exists. The chart templates "
                      "pipe maxUnavailable through `default 1`, which turns integer 0 back into 1, "
                      "so '0%' is the working value.")
