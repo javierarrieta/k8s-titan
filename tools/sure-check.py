@@ -122,7 +122,10 @@ ISSUER = f"https://auth.titan.arrieta.eu/application/o/sure/"
 ONBOARDING_MARKER = "sure.titan.arrieta.eu/onboarding-window"
 # The marker that says "JIT can create accounts and the boundary is authentik enrolment, checked".
 JIT_MARKER = "sure.titan.arrieta.eu/sso-jit-boundary"
-# Reasoning models charge thinking tokens against max_tokens; measured on halogen-qwen3.8-flash-next,
+# Stable alias served by llm01 (HALOGEN_MODEL_ID on the host). Sure must send the alias; the
+# profile behind it toggles between checkpoints, and a retired known model id returns 404.
+HALOGEN_MODEL = "halogen-current"
+# Reasoning models charge thinking tokens against max_tokens; measured on halogen-current,
 # max_tokens=16 returned finish_reason=length with content:"" — a silent no-op in an auto-categorizer.
 MIN_RESPONSE_TOKENS = 1024
 PG_HOST = "postgres-rw.databases.svc.cluster.local"
@@ -557,6 +560,10 @@ def main():
             budget = int(env_named(values, "LLM_MAX_RESPONSE_TOKENS") or 0)
         except ValueError:
             budget = 0
+        model = env_named(values, "OPENAI_MODEL") or ""
+        if model != HALOGEN_MODEL:
+            fail(f"OPENAI_MODEL is {model!r}, expected {HALOGEN_MODEL!r} - llm01 serves the stable alias "
+                 "as HALOGEN_MODEL_ID; naming a retired known model id returns 404 model_not_found")
         if budget < MIN_RESPONSE_TOKENS:
             fail(f"LLM_MAX_RESPONSE_TOKENS is {env_named(values, 'LLM_MAX_RESPONSE_TOKENS')!r}. The "
                  "configured model is a reasoning model and thinking tokens are charged against "
