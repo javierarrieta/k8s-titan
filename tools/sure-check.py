@@ -620,13 +620,46 @@ def main():
                 fail(f"values.{'.'.join(path)} is not false - {why}")
 
         # The chart renders the hook Job only for strategy 'job' and the gating initContainer only for
-        # 'initContainer'; anything else ships no migration step at all and stays silent about it.
+        # 'initContainer' (or when initContainer.enabled is true); anything else ships no migration
+        # step at all and stays silent about it.
         mig = (values.get("migrations") or {}).get("strategy")
         if mig not in ("job", "initContainer"):
             fail(f"migrations.strategy is {mig!r}. The chart accepts job or initContainer and renders "
                  "nothing for any other value, so the schema never moves and nothing reports it. Note "
                  "'job' is a post-install/post-upgrade hook (templates/migrate-job.yaml:9), not a "
                  "pre-upgrade one: the web pod rolls before the schema does.")
+        initc = (values.get("migrations") or {}).get("initContainer") or {}
+        if mig != "initContainer" and initc.get("enabled") is not True:
+            fail("migrations.initContainer.enabled is not true while migrations.strategy is "
+                 f"{mig!r}. The post-upgrade Job runs after the web pod has rolled, so without the "
+                 "initContainer migration gate the new web pod can serve against the old schema and "
+                 "the old pod can be terminated before migrations run.")
+        init_args = initc.get("args") or ""
+        if "db:pending_migrations" in init_args:
+            fail("migrations.initContainer.args calls db:pending_migrations - that rake task does "
+                 "not exist in Sure v2026.12.9 (upstream tag carries the string only in its chart "
+                 "values), so the initContainer fails and the web rollout never starts.")
+        if (initc.get("enabled") is True or mig == "initContainer") and "db:prepare" not in init_args:
+            fail("migrations.initContainer.args does not run db:prepare; the chart default calls the "
+                 "non-existent db:pending_migrations task, so the override must stay explicit or "
+                 "the web pod's migration gate cannot start.")
+
+        # Rollout availability: the chart defaults to maxUnavailable: 1 / maxSurge: 0, which scales
+        # the only pod down before the new one starts. Pin start-before-stop so the old pod keeps
+        # serving until the new pod (and its migration initContainer for web) is Ready.
+        for workload in ("web", "worker"):
+            wl = values.get(workload) or {}
+            ru = (wl.get("strategy") or {}).get("rollingUpdate") or {}
+            if ru.get("maxUnavailable") not in (0, "0", "0%"):
+                fail(f"values.{workload}.strategy.rollingUpdate.maxUnavailable is "
+                     f"{ru.get('maxUnavailable')!r}, expected 0 or '0%' - the chart default of 1 "
+                     "takes the only pod down before the replacement exists. The chart templates "
+                     "pipe maxUnavailable through `default 1`, which turns integer 0 back into 1, "
+                     "so '0%' is the working value.")
+            if ru.get("maxSurge") not in (1, "1"):
+                fail(f"values.{workload}.strategy.rollingUpdate.maxSurge is "
+                     f"{ru.get('maxSurge')!r}, expected 1 - maxUnavailable: 0 needs the surge pod to "
+                     "start; one local-path PVC can be mounted by both pods on this single node")
 
         # Chart version and image tag are the same upstream release pinned twice; a bump that moves one
         # and not the other is invisible to every other gate here.

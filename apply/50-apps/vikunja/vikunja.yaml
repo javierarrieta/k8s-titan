@@ -39,10 +39,21 @@ metadata:
     reloader.stakater.com/auto: "true"
 spec:
   replicas: 1
-  # RWO PVC: a RollingUpdate schedules pod 2 while pod 1 still holds the volume and the new pod sits
-  # Pending on a volume conflict forever. Recreate also means only one pod ever runs migrations.
+  # Roll, not Recreate: the old pod stays Ready and serving while the new one boots, migrates and
+  # passes /health, then the old pod is scaled down. maxUnavailable: 0 is what keeps the old pod
+  # serving when the new pod fails its probes or migration, and maxSurge: 1 is the temporary second
+  # pod that makes that possible. On this single-node cluster RWO does not block the second pod:
+  # ReadWriteOnce is a per-node attach limit, and Sure already proves one local-path PVC can be
+  # mounted by two pods on the same node (web and worker).
+  #
+  # THE HONEST LIMIT: Vikunja runs migrations at boot, so during the handover the old pod serves
+  # against the migrated schema. Additive migrations make that transparent; a destructive migration
+  # can still produce errors for the short overlap until the old pod is gone.
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app: vikunja
@@ -75,7 +86,7 @@ spec:
         #
         # THE LINE THAT KEEPS EVERYONE LOGGED IN. Unset, generateServiceSecretIfEmpty() in
         # pkg/config/config.go mints a random secret per boot and every already-issued token dies
-        # with the process — with strategy: Recreate above, that is every deploy logging every
+        # with the process — with the rolling update above, that is every deploy logging every
         # session out, with no error anywhere. service.JWTSecret is the deprecated alias; do not
         # "simplify" it back.
         - secretRef:

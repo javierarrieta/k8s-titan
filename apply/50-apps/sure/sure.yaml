@@ -734,20 +734,52 @@ spec:
     # templates/migrate-job.yaml:9 hardcodes `helm.sh/hook: post-install,post-upgrade` and the chart's
     # README:483 says so in words (README:3 advertises "pre-upgrade migrations" in its feature list, so
     # cite the line and not the file - the two halves of that README disagree). The Job runs AFTER the
-    # new pods are applied, because it has to wait for the
-    # DB to exist before it can connect. So a failed migration does fail the release loudly, but it does
-    # not prevent the new web pod from serving a request against a schema it has not migrated yet — that
-    # window is seconds wide on a single replica and is the honest cost of this strategy.
-    # `migrations.strategy: initContainer` is the chart's alternative and closes the window for the web
-    # pod (it gates the rollout on `rake db:pending_migrations`), at the cost of a first-boot dependency
-    # on a rake task this image has never been observed running — and worker-deployment.yaml has no
-    # initContainer path at all, so Sidekiq would start early regardless. Deliberate call for a trial:
-    # keep the chart's tested default, know the window, revisit before this is anything load-bearing.
+    # new pods are applied, because it has to wait for the DB to exist before it can connect. So a
+    # failed migration does fail the release loudly, but a `job` on its own leaves a window where the
+    # web pod rolls before the schema does.
+    #
+    # initContainer.enabled closes that window for the web pod: the chart renders a db-migrate
+    # initContainer when either strategy is `initContainer` OR initContainer.enabled is true
+    # (templates/web-deployment.yaml:32). The new web pod runs migrations BEFORE the app container
+    # starts; with web.strategy.maxUnavailable: "0%" below, the old web pod keeps serving until the
+    # new one has migrated and become Ready. The Job stays as the post-upgrade belt-and-braces step
+    # and the initContainer also covers pod restarts. worker-deployment.yaml has no initContainer
+    # path at all, so Sidekiq can still start against the old schema briefly during a rollout -
+    # accepted because web stays available and Sidekiq retries failed jobs.
+    #
+    # initContainer.args OVERRIDES A BROKEN CHART DEFAULT, and must stay overridden. The chart's
+    # default args (values.yaml:425-428) run `bundle exec rake db:pending_migrations`, but that task
+    # does not exist in Sure v2026.12.9: grepping the upstream tag finds the string only in
+    # charts/sure/values.yaml. With the default, every new web pod's initContainer exits with
+    # "Don't know how to build task 'db:pending_migrations'" and the web Deployment never rolls.
+    # Use db:prepare here - the exact command the chart's own migrate Job runs, idempotent on an
+    # existing database.
     migrations:
       strategy: job
+      initContainer:
+        enabled: true
+        args: |
+          DB_HOST=$(echo "$DATABASE_URL" | sed 's/.*@//; s/:.*//')
+          until pg_isready -h "$DB_HOST" -p 5432; do echo "Waiting for DB..."; sleep 5; done
+          echo "Preparing database (db:prepare)" && \
+          DISABLE_DATABASE_ENVIRONMENT_CHECK=1 bundle exec rake db:prepare
 
     web:
       replicas: 1
+      # The chart defaults to maxUnavailable: 1 / maxSurge: 0, which takes the only web pod down
+      # before the new one exists. Invert it: surge a second pod, keep the old one Ready and serving
+      # until the new one passes its initContainer and readiness probe, and let a failed rollout
+      # stall with the old pod still up rather than replace it. RWO permits both pods on this one
+      # node (ReadWriteOnce is a per-node attach limit; worker already mounts the same PVC too).
+      #
+      # "0%", NOT 0. templates/web-deployment.yaml:14 writes `maxUnavailable: {{ ... | default 1 }}`,
+      # and Go template's default treats integer 0 as empty, so `maxUnavailable: 0` renders as 1
+      # (measured with helm template on chart 2026.12.9). A non-empty string bypasses default and
+      # Kubernetes reads percentage 0% as zero unavailable pods, giving the same result as 0.
+      strategy:
+        rollingUpdate:
+          maxUnavailable: "0%"
+          maxSurge: 1
       # Reloader reads this on the pod template (the chart exposes no workload-metadata annotation,
       # only web.podAnnotations / worker.podAnnotations). Without it a rotated OIDC client or
       # SECRET_KEY_BASE sits unread in a running pod that reports Ready — the same inert-annotation
@@ -789,6 +821,15 @@ spec:
 
     worker:
       replicas: 1
+      # Same start-before-stop as web, so an upgrade does not have a window with no Sidekiq worker
+      # and does not kill the old worker before the new image can start. The chart exposes no
+      # readiness probe on the worker, so this is overlap rather than probe-gated protection; a
+      # container that cannot start still leaves the old worker serving because maxUnavailable is 0%.
+      # "0%" rather than 0 for the chart's `default 1` reason recorded on web.strategy above.
+      strategy:
+        rollingUpdate:
+          maxUnavailable: "0%"
+          maxSurge: 1
       podAnnotations:
         reloader.stakater.com/auto: "true"
       resources:
