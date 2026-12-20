@@ -120,10 +120,12 @@ entries:
   # apply/50-apps/auth/identity-blueprint.yaml). All three bindings are `any`, so the third is purely
   # additive: an empty `titan-mealie-users` denies nobody and there is no seed-before-merge window.
   #
-  # WHAT THIS DOES NOT CHANGE: the ADMIN role inside Mealie still comes from `OIDC_ADMIN_GROUP`, which
-  # still names `authentik Admins`. This gate answers "may they reach the app", not "what may they do
-  # inside it" — switching the role to the per-app group is a separate one-word change, and it has to
-  # stay separate because a role expression that matches nothing fails silently in each of these apps.
+  # WHAT THIS DOES NOT CHANGE: the ADMIN role inside Mealie comes from `OIDC_ADMIN_GROUP`, which
+  # names `titan-mealie-admins` — switched 2026-10-29, apply/50-apps/mealie/mealie.yaml. This
+  # paragraph used to claim it still named `authentik Admins` and that switching the role was a
+  # future one-word change; both went stale at that switch and are corrected here. This gate answers
+  # "may they reach the app", not "what may they do inside it" — the two stay separate because a role
+  # expression that matches nothing fails silently in each of these apps.
   - model: authentik_policies.policybinding
     identifiers:
       target: !Find [authentik_core.application, [slug, mealie]]
@@ -145,6 +147,16 @@ entries:
   # above (policy_engine_mode: any), so this binding can never lock anyone out, empty or not. The
   # group is declared in apply/50-apps/auth/identity-blueprint.yaml and this binding depends on that
   # blueprint having applied, the same cross-blueprint dependency the two bindings above carry.
+  #
+  # One difference from those two, checked against the pinned version/2026.11.1 source: the group
+  # does not exist on the live cluster until the identity blueprint's next apply, and both blueprints
+  # re-apply off the same worker restart in nondeterministic order. If this one is processed first,
+  # the `!Find` resolves to None and the entry fails validation (docs/authentik-runbook.md, "Two
+  # failure modes") — a transient ERROR, not a lockout: apply_blueprint saves status=ERROR without
+  # updating last_applied_hash, and blueprints_discovery runs every minute (send_on_startup=True),
+  # so the binding lands on the next pass. The two bindings above are already applied and unaffected.
+  # Proof after merge is BlueprintInstance.status reaching successful, not merely the worker log's
+  # dispatch line — dispatch proves dispatch, not success (runbook §"Loki proves dispatch").
   - model: authentik_policies.policybinding
     identifiers:
       target: !Find [authentik_core.application, [slug, mealie]]
