@@ -444,7 +444,9 @@ spec:
       extraEnv:
         LLM_PROVIDER: "openai"
         OPENAI_URI_BASE: "http://192.168.0.29:8731/v1"
-        OPENAI_MODEL: "halogen-qwen3.8-flash-next"
+        # Stable alias served by llm01 (HALOGEN_MODEL_ID=halogen-current); the
+        # active checkpoint can change without editing this client.
+        OPENAI_MODEL: "halogen-current"
         # Gates Provider::Openai#process_pdf (app/models/provider/openai.rb:374 at the deployed
         # 2026.11.30): with this false that method raises "Model does not support PDF/vision
         # processing" as its FIRST action, so an uploaded statement dies in ProcessPdfJob after the
@@ -472,7 +474,7 @@ spec:
         # no text at all - which reads as a broken login page rather than as a missing label.
         OIDC_BUTTON_LABEL: "Sign in with authentik"
 
-        # halogen-qwen3.8-flash-next is a REASONING model: it emits reasoning_content before
+        # The served halogen model is a REASONING model: it emits reasoning_content before
         # content, and reasoning tokens are charged against max_tokens. Measured: max_tokens=16
         # returned finish_reason=length with content:"" — in an auto-categorizer that is
         # indistinguishable from "nothing to do", a silent no-op at health=ok.
