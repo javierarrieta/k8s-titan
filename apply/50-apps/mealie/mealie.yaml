@@ -160,9 +160,11 @@ spec:
         # scripts/seed-authentik-group.sh — the order matters: Mealie matches the claim flat, so a
         # group that does not exist puts every admin in the ordinary-user seat with no error anywhere.
         # OIDC_USER_GROUP is deliberately UNSET: Mealie then admits any authenticated authentik user,
-        # and who that is gets decided at the IdP now — the application is bound to `titan-family` or
-        # `titan-mealie-admins` in authentik/blueprints-mealie.yaml. Setting OIDC_USER_GROUP to a group
-        # that does not exist locks everyone out while the login page still looks healthy.
+        # and who that is gets decided at the IdP now — the application is bound to `titan-family`,
+        # `titan-mealie-admins` and `titan-mealie-users` (the third, additive path for non-family
+        # logins such as the feileacan agent) in authentik/blueprints-mealie.yaml. Setting
+        # OIDC_USER_GROUP to a group that does not exist locks everyone out while the login page
+        # still looks healthy.
         - name: OIDC_ADMIN_GROUP
           value: titan-mealie-admins
         # Skip Mealie's own login page and go straight to authentik. With ALLOW_PASSWORD_LOGIN=false
