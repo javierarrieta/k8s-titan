@@ -131,6 +131,24 @@ spec:
           value: "true"
         - name: OIDC_SIGNUP_ENABLED
           value: "true"
+        # Where OIDC auto-provisioning puts a user who has no Mealie account yet. Mealie resolves
+        # this setting BY NAME at user-creation time - User.__init__ (mealie/db/models/users/users.py)
+        # looks the household up inside DEFAULT_GROUP "Home" and raises on a miss - and the default
+        # "Family" never existed here: the only household is "Feileacan". Left at the default, every
+        # first login without a Mealie account raised `Household "Family" does not exist on group
+        # "Home"` and the OIDC callback answered 401, which the frontend renders as "Invalid
+        # credentials" (observed 2026-12-20 in the mealie pod logs, three attempts; the caveat #410
+        # predicted before the binding merged).
+        #
+        # The trade-off is deliberate: every future auto-created user joins THIS household, so the
+        # real access control is the IdP-side gate - the three policy bindings in
+        # authentik/blueprints-mealie.yaml - and Mealie-side membership follows whoever the IdP
+        # admits. The household name is a row in Mealie's database that git cannot see: renaming it
+        # in the UI without renaming it here re-creates the same 401, which is why mealie-check
+        # pins the name. And on v3.33.0, do not edit an auto-created user through Mealie's UI -
+        # User.update() silently drops household_id when its name lookup misses.
+        - name: DEFAULT_HOUSEHOLD
+          value: "Feileacan"
         - name: OIDC_PROVIDER_NAME
           value: authentik
         - name: OIDC_CONFIGURATION_URL

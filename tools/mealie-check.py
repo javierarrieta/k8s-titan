@@ -32,6 +32,10 @@ healthy from the outside:
     in the blueprint, authentik rejects the request and the error names authentik, not Mealie.
   - ALLOW_PASSWORD_LOGIN defaults to true, which leaves a local password door next to SSO — the Mealie
     equivalent of open-webui's ENABLE_LOGIN_FORM=false check.
+  - DEFAULT_HOUSEHOLD defaults to "Family", a household this instance never had. Mealie resolves it
+    BY NAME when OIDC auto-provisioning creates a user, and a miss is a 401 on the OIDC callback
+    with the reason only in Mealie's log. The real name is a row in Mealie's database, so the gate
+    pins the reviewed constant instead of being able to look it up.
 
 Fixtures may be plaintext; real secrets are sops-encrypted. A file that looks encrypted but does not
 decrypt is reported, never silently skipped.
@@ -46,6 +50,15 @@ from sopsload import declared_groups, find, load_docs, load_tolerating_tags, sec
 # The group that decides who is a Mealie admin. Switched off authentik's own `authentik Admins` on
 # 2026-10-29 so narrowing this app's admin no longer touches every other consumer of that group.
 ADMIN_GROUP = "titan-mealie-admins"
+
+# The household OIDC auto-provisioning creates a user in. Mealie resolves it BY NAME at
+# user-creation time (User.__init__, mealie/db/models/users/users.py) inside DEFAULT_GROUP
+# "Home", and the default "Family" does not exist here - a miss is a ValueError that becomes a
+# 401 on the OIDC callback with the reason only in Mealie's log (observed 2026-12-20). The
+# household is a row in Mealie's database that git cannot see, so the gate pins the reviewed
+# name: renaming the household in the UI means renaming this constant and the env in the same
+# commit, or the next auto-provisioned login 401s.
+DEFAULT_HOUSEHOLD = "Feileacan"
 
 HOST = "meals.titan.arrieta.eu"
 # Both documented URIs, each strict. Mealie derives the URI it sends from BASE_URL rather than from a
@@ -162,6 +175,12 @@ def main():
         if env_of(dep, "ALLOW_PASSWORD_LOGIN") != "false":
             fail("ALLOW_PASSWORD_LOGIN is not false - a local password form next to SSO is a second, "
                  "unbacked door")
+        if env_of(dep, "DEFAULT_HOUSEHOLD") != DEFAULT_HOUSEHOLD:
+            fail(f"DEFAULT_HOUSEHOLD is {env_of(dep, 'DEFAULT_HOUSEHOLD')!r}, not {DEFAULT_HOUSEHOLD!r}. "
+                 "Mealie resolves it by name when OIDC auto-provisioning creates a user, the default "
+                 "'Family' does not exist on this instance, and a miss is a 401 on the OIDC callback "
+                 "with the reason only in Mealie's log. The household is a database row: if it was "
+                 "renamed in the UI, this constant and the env must be renamed together.")
         admin_group = env_of(dep, "OIDC_ADMIN_GROUP")
         if admin_group != ADMIN_GROUP:
             fail(f"OIDC_ADMIN_GROUP is {admin_group!r}; this app's admin comes from {ADMIN_GROUP!r}, "
