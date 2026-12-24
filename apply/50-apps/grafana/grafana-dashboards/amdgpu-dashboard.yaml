@@ -5,9 +5,11 @@
 # diverged: this copy adds an "Inference" row (requests deferred/processing, KV cache tokens)
 # and additive Crucible compatibility targets.
 #
-# Crucible targets use raw crucible_* metrics from the same llm01 scrape. The model variable
-# includes both llamacpp:predicted_tokens_seconds and crucible_up so either backend can be
-# selected; every legacy llamacpp target remains unchanged.
+# Crucible targets use raw crucible_* metrics from the same llm01 scrape. Crucible exports no
+# model label on the wire; it comes from the shared casa-halogen scrape's static label. The
+# model variable lists label values from both llamacpp:predicted_tokens_seconds and crucible_up
+# so it stays populated if either family stops exporting; it cannot select one backend
+# separately. Every legacy llamacpp target remains unchanged.
 #
 # THE LEGACY "Daily tokens" TARGETS SHOW THE SAME NUMBERS AS CASA'S BOARD, BY CONSTRUCTION. Titan runs no
 # Prometheus of its own -- apply/50-apps/grafana/grafana-datasources.yaml points Grafana at
@@ -33,8 +35,11 @@
 # should not be changed to mix the two.
 #
 # Crucible compatibility targets derive generation throughput from completion tokens divided by
-# decode seconds, and prompt throughput from prompt tokens divided by prefill seconds. Its KV
-# panel counts non-free segment pages multiplied by tokens per page. Crucible daily bars are
+# decode seconds. Its prompt target divides ALL prompt tokens, including prefix-cache hits, by
+# uncached prefill seconds: Crucible exposes no processed-only prompt-token counter, so that
+# series is a cache-inclusive effective input rate, not cold-prefill TPS and not directly
+# comparable to llamacpp:prompt_tokens_seconds. Its KV panel counts non-free segment pages
+# (including cold and spilling) multiplied by tokens per page. Crucible daily bars are
 # input/output only; it does not expose halogen's cached/processed split.
 apiVersion: v1
 kind: ConfigMap
@@ -1013,7 +1018,7 @@ data:
                 "type": "prometheus",
                 "uid": "$datasource"
               },
-              "expr": "sum by (model) (rate(crucible_completion_tokens_total{job=\"halogen\",instance=\"192.168.0.29:8731\",model=~\"$model\"}[5m])) / sum by (model) (rate(crucible_decode_seconds_total{job=\"halogen\",instance=\"192.168.0.29:8731\",model=~\"$model\"}[5m]))",
+              "expr": "sum by (model) (rate(crucible_completion_tokens_total{job=\"halogen\",instance=\"192.168.0.29:8731\",model=~\"$model\"}[5m])) / (sum by (model) (rate(crucible_decode_seconds_total{job=\"halogen\",instance=\"192.168.0.29:8731\",model=~\"$model\"}[5m])) > 0)",
               "legendFormat": "Crucible {{model}}",
               "refId": "B"
             }
@@ -1026,6 +1031,7 @@ data:
             "type": "prometheus",
             "uid": "$datasource"
           },
+          "description": "Legacy llamacpp:prompt_tokens_seconds measures processed prompt tokens per second. Crucible exposes no processed-only prompt-token counter: this series divides all prompt tokens (including prefix-cache hits) by uncached prefill seconds, so it is a cache-inclusive effective input rate, not cold-prefill TPS and not directly comparable to the legacy series.",
           "fieldConfig": {
             "defaults": {
               "unit": "short",
@@ -1086,12 +1092,12 @@ data:
                 "type": "prometheus",
                 "uid": "$datasource"
               },
-              "expr": "sum by (model) (rate(crucible_prompt_tokens_total{job=\"halogen\",instance=\"192.168.0.29:8731\",model=~\"$model\"}[5m])) / sum by (model) (rate(crucible_prefill_seconds_total{job=\"halogen\",instance=\"192.168.0.29:8731\",model=~\"$model\"}[5m]))",
-              "legendFormat": "Crucible {{model}}",
+              "expr": "sum by (model) (rate(crucible_prompt_tokens_total{job=\"halogen\",instance=\"192.168.0.29:8731\",model=~\"$model\"}[5m])) / (sum by (model) (rate(crucible_prefill_seconds_total{job=\"halogen\",instance=\"192.168.0.29:8731\",model=~\"$model\"}[5m])) > 0)",
+              "legendFormat": "Crucible {{model}} input tok/s (cache-incl.)",
               "refId": "B"
             }
           ],
-          "title": "Prompt TPS",
+          "title": "Prompt TPS / input rate",
           "type": "timeseries"
         },
         {
@@ -1388,6 +1394,7 @@ data:
             "type": "prometheus",
             "uid": "$datasource"
           },
+          "description": "The Crucible series counts non-free KV segment pages (active, shared, cold and spilling) multiplied by tokens per page, so it is total non-free KV pool occupancy, not only active context tokens; the legacy series is llamacpp:kv_cache_tokens.",
           "fieldConfig": {
             "defaults": {
               "unit": "short",
@@ -1449,7 +1456,7 @@ data:
                 "uid": "$datasource"
               },
               "expr": "sum by (model) (crucible_kv_segment_pages{job=\"halogen\",instance=\"192.168.0.29:8731\",model=~\"$model\",state!=\"free\"} * on(model) group_left() crucible_kv_page_tokens{job=\"halogen\",instance=\"192.168.0.29:8731\",model=~\"$model\"})",
-              "legendFormat": "Crucible {{model}} occupied",
+              "legendFormat": "Crucible {{model}} non-free",
               "refId": "B"
             }
           ],
