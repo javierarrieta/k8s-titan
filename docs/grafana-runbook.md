@@ -54,7 +54,7 @@ label at all, while its k8s scrapes do.
 | disk | `node_filesystem_*` | same set; 9 filesystems on titan |
 | comin | `comin_*` | 13 devices including `192.168.133.1:4243` |
 | postgres | `pg_*` filtered on `service="postgres-exporter"` | **casa's database.** titan's CNPG databases are **not** here — CNPG's exporter is not scraped into this Prometheus. This is a gap in the metrics pipeline, not a broken board |
-| amdgpu | `node_drm_*`, plus the `llamacpp:*` panels for the halogen backend (`Generation TPS`, `Prompt TPS`, `Tokens generated/s`, `Requests deferred / processing`, `KV cache tokens`) | whatever has a GPU; the metric family exists with one series. The LLM panels resolve on the shared Prometheus through the `casa-halogen` scrape |
+| amdgpu | `node_drm_*`, plus `llamacpp:*` and `crucible_*` inference panels (`Generation TPS`, `Prompt TPS / input rate`, `Tokens generated/s`, `Requests deferred / processing`, `KV cache tokens`, daily tokens) | whatever has a GPU; the metric family exists with one series. The LLM panels resolve on the shared Prometheus through the `casa-halogen` scrape; Crucible targets use its raw engine counters and gauges while legacy `llamacpp` targets remain; Crucible's prompt rate is cache-inclusive because it exposes no processed-only prompt-token counter |
 | alerts | `alertmanager_*` | casa's Alertmanager. titan runs none |
 | security-scans | `kube_job_status_*` + Loki log lines | casa's scan jobs. titan's pod logs are in the same Loki under `cluster="titan"`, but no titan job runs these scans, so the Findings rows are thin by construction |
 
@@ -149,8 +149,11 @@ the "copied verbatim" rule, and the break is recorded as **D7** in
 `docs/superpowers/specs/2026-10-21-titan-grafana-design.md`. The two new panels — `Requests deferred
 / processing` and `KV cache tokens` — were asked for on the titan-side board and resolve on the same
 shared Prometheus the rest of the board reads (via the `casa-halogen` ScrapeConfig). The divergence is
-titan-side only: casa's own copy is untouched. The rule's premise — that a copied file is an unmodified
-copy — no longer holds for this one, so the single-`cmp` re-sync proof no longer applies to it.
+titan-side only: casa's own copy is untouched; the titan-side copy also carries additive Crucible
+compatibility targets alongside the legacy `llamacpp` targets and titles its prompt panel
+`Prompt TPS / input rate` because Crucible exposes no processed-only prompt-token counter.
+The rule's premise — that a copied file is an unmodified copy — no longer holds for this one, so
+the single-`cmp` re-sync proof no longer applies to it.
 
 ## 6. When a dashboard edit does not appear
 
