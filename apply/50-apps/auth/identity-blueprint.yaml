@@ -148,8 +148,8 @@ data:
       #
       # THE FAILURE MODE IS THE OPPOSITE OF THE ADMIN GROUPS'. A binding naming a group that does not
       # exist DENIES rather than allows, so an app bound only to this group, with this group empty, is
-      # a lockout that includes you. Every app is therefore bound to family AND its own admin group,
-      # and the admin group is seeded before the binding lands.
+      # a lockout that includes you. Apps with a separate audience add an explicit binding for that
+      # audience, and any group that must be populated before its binding lands is seeded first.
       - model: authentik_core.group
         id: titan_family
         identifiers:
@@ -232,6 +232,22 @@ data:
         id: titan_mealie_users
         identifiers:
           name: titan-mealie-users
+        state: present
+        attrs:
+          is_superuser: false
+
+      # Vikunja at tasks.titan.arrieta.eu, dedicated non-family admission path. The application
+      # binds this group in addition to titan-family with policy_engine_mode: any in
+      # authentik/blueprints-vikunja.yaml, so agents can be admitted without joining the family
+      # group. An empty group is additive and denies nobody.
+      #
+      # Membership is out of band on purpose — the UI or scripts/seed-authentik-group.sh — and this
+      # entry must NOT grow a `users:` list: state: present re-asserts listed attrs on every
+      # discovery pass and would silently remove anyone added in the UI.
+      - model: authentik_core.group
+        id: titan_vikunja_users
+        identifiers:
+          name: titan-vikunja-users
         state: present
         attrs:
           is_superuser: false
