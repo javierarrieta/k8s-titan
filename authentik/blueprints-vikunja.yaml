@@ -92,14 +92,14 @@ entries:
       policy_engine_mode: any
 
   # --- who may reach Vikunja at all ---------------------------------------------------------------
-  # The same mechanism as the gate in blueprints-mealie.yaml — same policybinding predicate, not the
-  # same set: mealie binds two groups there, this one binds one. Short version: the IdP refuses before a
-  # token exists, and a binding naming a group that does not exist DENIES rather than allows.
+  # The application admits family members and members of the dedicated Vikunja user group.
+  # `policy_engine_mode: any` makes the bindings additive: an empty `titan-vikunja-users` denies
+  # nobody, and agents do not need to join `titan-family`.
   #
-  # Nothing here maps an IdP group into a Vikunja team, so this binding is the whole authorization
-  # story: who may sign in at all. Some providers in this directory add a second, app-specific
-  # admin group so their admins can reach the app without titan-family; Vikunja deliberately does
-  # not, and binds the one group. Spec §5.
+  # Nothing here maps an IdP group into a Vikunja team, so these bindings are the whole authorization
+  # story: who may sign in at all. The `groups` OIDC scope is deliberately absent (spec D20).
+  # The dedicated group is declared in apply/50-apps/auth/identity-blueprint.yaml; membership stays
+  # out of band in authentik, not in this repository.
   - model: authentik_policies.policybinding
     identifiers:
       target: !Find [authentik_core.application, [slug, vikunja]]
@@ -107,3 +107,19 @@ entries:
     state: present
     attrs:
       group: !Find [authentik_core.group, [name, titan-family]]
+
+  # The additive non-family path for agents and other Vikunja-only users. This uses !Find because
+  # the group is declared by the identity blueprint, not by this blueprint. If this blueprint runs
+  # before that group exists, `!Find` resolves to None and the policybinding entry fails validation
+  # (the BlueprintInstance stays status: ERROR without recording a new last_applied_hash) — a
+  # transient error, not a lockout: the existing titan-family binding keeps admitting everyone it
+  # did before. The worker discovers mounted blueprints hourly plus at startup, and measured gaps on
+  # this install reached ~50 minutes (docs/authentik-runbook.md §5), so force the apply rather than
+  # wait; proof is BlueprintInstance.status reaching successful, not the worker log's dispatch line.
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !Find [authentik_core.application, [slug, vikunja]]
+      order: 1
+    state: present
+    attrs:
+      group: !Find [authentik_core.group, [name, titan-vikunja-users]]

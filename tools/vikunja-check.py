@@ -55,10 +55,11 @@ moves while the constant still matches. And the mode itself is pinned too, from 
 `issuer_mode` lives on the oauth2provider, not on the application, and it is authentik's own switch
 for whether the slug appears in the issuer at all, so under the other value the issuer moves to a
 slugless path while both the constant and the slug assertion still pass. Neither half catches the
-other, and authentik builds the real issuer out of both. And the `titan-family` policybinding on that
-application is the entire authorization story for this host: it is in NOT_PROXY_GATED, so there is no
+other, and authentik builds the real issuer out of both. And the policybindings on that
+application are the entire authorization story for this host: it is in NOT_PROXY_GATED, so there is no
 forwardAuth in front of it, VIKUNJA_AUTH_LOCAL_ENABLED=false closes the local-password door and
-registration is off, so who may sign in at all is exactly the set of groups bound to that application.
+registration is off, so who may sign in at all is exactly the set of groups bound to that application
+(`titan-family` and `titan-vikunja-users`).
 `blueprint-mount-check` cannot cover it: it only proves that a *present* binding names a declared
 group, absence is not a failure there, and it never reads the rendered Secret.
 
@@ -115,7 +116,7 @@ ISSUER_MODE = "per_provider"
 ISSUER_URL = f"https://auth.titan.arrieta.eu/application/o/{APP_SLUG}/"
 # The reviewed admission set, in the gate rather than read from the blueprint: a decision about who may
 # reach a public host with no proxy-side gate has to be written down twice to be reviewed twice.
-GROUPS = ("titan-family",)
+GROUPS = ("titan-family", "titan-vikunja-users")
 POLICY_ENGINE_MODE = "any"
 APP_MODEL = "authentik_core.application"
 BINDING_MODEL = "authentik_policies.policybinding"
@@ -384,26 +385,53 @@ def main():
         # carries it. Read the two together.
         # The whole authorization story, in the literal sense: this host is in NOT_PROXY_GATED, so no
         # forwardAuth refuses anyone first, VIKUNJA_AUTH_LOCAL_ENABLED=false closes the local-password
-        # door and registration is off. Whoever this binding names is who may sign in.
+        # door and registration is off. Whoever these bindings name is who may sign in.
         #
         # Exact set equality, not "at least one": dropping a binding and adding one both change who
         # gets in, and both read as a perfectly healthy login page.
         bindings = bindings_for(tpl_entries, app.get("id"), APP_SLUG)
-        groups = sorted({g for e in bindings
-                         for g in [find_value((e.get("attrs") or {}).get("group"),
-                                              GROUP_MODEL, "name")]
-                         if g})
+        groups = []
+        orders = []
+        for e in bindings:
+            if e.get("state") != "present":
+                fail(f"a policybinding targeting the {APP_SLUG} application has state "
+                     f"{e.get('state')!r}, expected 'present' - an absent binding is not an active "
+                     "admission path")
+            g = find_value((e.get("attrs") or {}).get("group"), GROUP_MODEL, "name")
+            if g is None:
+                fail(f"a policybinding targeting the {APP_SLUG} application has an unresolved group "
+                     "reference; it does not name a group this gate can check")
+            else:
+                groups.append(g)
+            order = (e.get("identifiers") or {}).get("order")
+            if not isinstance(order, int) or isinstance(order, bool):
+                fail(f"a policybinding targeting the {APP_SLUG} application has order {order!r}, "
+                     "expected an integer")
+            else:
+                orders.append(order)
         if not bindings:
             fail(f"blueprints-vikunja.yaml binds no policy to the {APP_SLUG} application. With no "
                  "binding authentik's policy engine admits every authenticated account, and this host "
                  "has no proxy-side gate, no local password and no registration to refuse anyone first - "
                  "this binding is the entire authorization decision for a public internet-facing host.")
-        elif groups != sorted(GROUPS):
-            fail(f"blueprints-vikunja.yaml binds the {APP_SLUG} application to {groups}, expected "
-                 f"exactly {sorted(GROUPS)} - missing {sorted(set(GROUPS) - set(groups))}, extra "
-                 f"{sorted(set(groups) - set(GROUPS))}. Either direction changes who may sign in on a "
-                 "host with no other gate in front of it. If the change was deliberate, change GROUPS "
-                 "in this script in the same commit so the decision is reviewed twice.")
+        else:
+            if len(bindings) != len(GROUPS):
+                fail(f"blueprints-vikunja.yaml has {len(bindings)} policybindings targeting the "
+                     f"{APP_SLUG} application, expected {len(GROUPS)} - a duplicate binding or an "
+                     "extra one changes who may sign in")
+            if sorted(groups) != sorted(GROUPS):
+                fail(f"blueprints-vikunja.yaml binds the {APP_SLUG} application to "
+                     f"{sorted(groups)}, expected exactly {sorted(GROUPS)} - missing "
+                     f"{sorted(set(GROUPS) - set(groups))}, extra "
+                     f"{sorted(set(groups) - set(GROUPS))}. Either direction changes who may sign in "
+                     "on a host with no other gate in front of it. If the change was deliberate, "
+                     "change GROUPS in this script in the same commit so the decision is reviewed "
+                     "twice.")
+            expected_orders = list(range(len(GROUPS)))
+            if sorted(orders) != expected_orders:
+                fail(f"blueprints-vikunja.yaml's policybinding orders are {orders}, expected "
+                     f"{expected_orders} - order is part of the binding's upsert identity, so a "
+                     "collision can collapse two bindings into one and change the applied set")
         mode = app_attrs.get("policy_engine_mode")
         if mode != POLICY_ENGINE_MODE:
             fail(f"the {APP_SLUG} application's policy_engine_mode is {mode!r}, expected "
