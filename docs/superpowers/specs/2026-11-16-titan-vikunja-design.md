@@ -30,7 +30,7 @@ and authentik's *updates*, not coder.
 | D1 | own namespace `vikunja`, shared `apps` stage | Own database fails §3.1's hard list; §3.2 keeps it in `apps`. Same call mealie and Sure made on the same shape. |
 | D2 | Postgres in the shared CNPG cluster | sqlite would live on the PVC and the PVC is a different backup path with no consistency point between them (§4). `Database`/`DatabaseRole` in `databases`, named `vikunja` — no hyphen, so none of open-webui's quoted-identifier translation to get wrong. `login: true`, not superuser: migrations are ordinary DDL in its own schema. |
 | D3 | hand-written Deployment, not the official Helm chart | Vikunja is one container, so a chart buys little, and `go-vikunja/helm-chart` (bjw-s common library, created 2025-05) buries ~20 env vars under `workload.main.podSpec…`. Several of those vars fail silently (§2 D6, D8, D12), and this tree's convention is a comment next to each one. `secret-refs` walks built Deployments, so a typo'd Secret name fails offline. Cost accepted: a malformed field freezes coder's and authentik's updates. |
-| D4 | image pinned `docker.io/vikunja/vikunja:2.8.0` | Fleet rule, never `:latest`. 2.8.0 is current. Chose over 2.7.x because the `groups` claim for team sync and the `tk_`-token CalDAV auth both landed before it. Images are cosign-signed since 2.7.1; verification is out of scope here. |
+| D4 | image pinned `docker.io/vikunja/vikunja:2.9.1` (originally 2.8.0 at design time) | Fleet rule, never `:latest`; the pin moves by explicit bump, and #406 moved it 2.8.0 → 2.9.1. Chose 2.8.0 over 2.7.x because the `groups` claim for team sync and the `tk_`-token CalDAV auth both landed before it. Images are cosign-signed since 2.7.1; verification is out of scope here. |
 | D5 | authentik OIDC via a blueprint **Secret**, mounted by the HelmRelease | authentik ships no CRDs, so a blueprint is the only declarative path. Secret not ConfigMap because it carries the client secret. It must be added to `blueprints.secrets` **and** to the worker's reloader annotation — a mounted-but-unreloaded blueprint lands up to an hour late and reads as "my change did nothing" (`blueprint-mount-check`, #192's finding). |
 | D6 | **no `email_verified` opt-out** | This is the deliberate difference from coder (`CODER_OIDC_IGNORE_EMAIL_VERIFIED`) and Mealie (`OIDC_REQUIRES_EMAIL_VERIFICATION=false`), and it will be misread as an omission unless it is written down. Read at 2.8.0, `pkg/modules/auth/openid/openid.go`: identity is `issuer + sub` (`getOrCreateUser` looks the user up by those two and nothing else), and `email_verified` is consulted **only** inside `fallbackSearchUsers`, the deprecated `emailfallback` local-account-linking path that `auth.local.enabled: false` makes unreachable. The `email` claim *is* required — `mergeClaims` returns `ErrNoOpenIDEmailProvided` when it is empty and userinfo cannot supply it — and authentik's managed email mapping always emits it (with `email_verified: false`, which Vikunja then ignores). So there is nothing to opt out of. |
 | D7 | `VIKUNJA_AUTH_LOCAL_ENABLED=false`, `VIKUNJA_SERVICE_ENABLEREGISTRATION=false` | One door, and it is authentik's. Same reasoning as mealie's `ALLOW_PASSWORD_LOGIN=false` and open-webui's `ENABLE_LOGIN_FORM=false`: a local password form beside SSO is a second, unbacked door. Consequence recorded in §9: these users have no password, which changes how CalDAV authenticates. |
@@ -65,6 +65,8 @@ New:
 
 Edited:
 
+- `apply/50-apps/auth/identity-blueprint.yaml` — declares `titan-vikunja-users`, the additive
+  non-family admission group bound by `authentik/blueprints-vikunja.yaml`.
 - `apply/50-apps/kustomization.yaml` — list both manifests, DB first (intent, not mechanism).
 - `apply/00-bootstrap/namespaces.yaml` — `vikunja`.
 - `apply/50-apps/auth/authentik.yaml` — `blueprints.secrets` list **and** the worker reloader annotation.
@@ -139,18 +141,25 @@ its credential is then rendered into `vikunja-secrets`.
 fails when:
 
 1. the blueprint template, the rendered blueprint Secret, and the Deployment disagree on client id,
-   issuer, or the redirect URI derived from `PUBLICURL` and the provider key;
-2. the rendered blueprint is absent from `blueprints.secrets` or from the worker reloader
+   issuer, or the redirect URI derived from `PUBLICURL` and the provider key; the rendered Secret
+   body is not byte-for-byte the template with the two credential placeholders substituted;
+2. the blueprint's application and admission contract moves: `issuer_mode` is not `per_provider`,
+   the application slug is not `vikunja`, `policy_engine_mode` is not `any`, or the policybindings
+   are not exactly `titan-family` and `titan-vikunja-users` with `state: present`, one binding each
+   and contiguous orders `0..1`;
+3. the provider drops a required scope (`openid`, `email`, `profile`), adds `groups`, or loosens a
+   redirect URI from `matching_mode: strict`;
+4. the rendered blueprint is absent from `blueprints.secrets` or from the worker reloader
    annotation — the case `blueprint-mount-check` covers generically and `oidc-check` covers for
    coder and open-webui only;
-3. the host in `VIKUNJA_SERVICE_PUBLICURL` is not the host on the Ingress. `PUBLICURL` is what
+5. the host in `VIKUNJA_SERVICE_PUBLICURL` is not the host on the Ingress. `PUBLICURL` is what
    Vikunja builds its own redirect URI from, so a mismatch is an authentik-side error with a
    Vikunja-side cause;
-4. `vikunja-db-credentials` and `vikunja-secrets` carry different passwords. **No existing gate
+6. `vikunja-db-credentials` and `vikunja-secrets` carry different passwords. **No existing gate
    sees this**: `db-url-check` is reference-driven on `DATABASE_URL` / `*PG_CONNECTION_URL` and
    Vikunja takes split `VIKUNJA_DATABASE_*` keys, so the generic gate reports zero references and
    passes vacuously on this app. Same gap `sure-check` was written for from the other direction.
-5. `VIKUNJA_MAILER_FROMEMAIL` is not the mailbox in `VIKUNJA_MAILER_USERNAME` — a mismatch is a
+7. `VIKUNJA_MAILER_FROMEMAIL` is not the mailbox in `VIKUNJA_MAILER_USERNAME` — a mismatch is a
    refusal at `MAIL FROM` that the pod reports as healthy, and `SPOOF_PROTECTION` makes it
    structural rather than cosmetic.
 
@@ -168,12 +177,16 @@ applied the blueprint, that the relay accepted the credentials, or that a messag
    *allowed* the Secret, never that the mirror arrived.
 5. Force the blueprint: `ak apply_blueprint`, rather than waiting on the hourly discovery pass
    (`docs/authentik-runbook.md` §5).
-6. First login through authentik. Check the resulting username is a real one and not a pet-name
+6. Verify `BlueprintInstance.status` is `successful` (not merely the worker log's dispatch line),
+   then add the intended agent/Vikunja-only accounts to `titan-vikunja-users` in authentik (out of
+   band; membership is not stored in git). Until that membership exists the new binding is
+   additive and admits nobody extra.
+7. First login through authentik. Check the resulting username is a real one and not a pet-name
    (§5).
-7. Send a test message. Vikunja ships a CLI mail test; confirm the command exists in 2.8.0 before
+8. Send a test message. Vikunja ships a CLI mail test; confirm the command exists in 2.8.0 before
    promising it, then verify by reading the relay's log or the recipient's `Authentication-Results`
    — the runbook's lesson is that config-side evidence proves nothing about signing.
-8. `make check`.
+9. `make check`.
 
 ## 9. Not proven
 

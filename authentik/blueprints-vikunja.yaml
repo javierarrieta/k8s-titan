@@ -109,9 +109,13 @@ entries:
       group: !Find [authentik_core.group, [name, titan-family]]
 
   # The additive non-family path for agents and other Vikunja-only users. This uses !Find because
-  # the group is declared by the identity blueprint, not by this blueprint. If this blueprint is
-  # processed before that blueprint's next apply, the lookup can transiently fail validation; the
-  # worker's next discovery pass retries it.
+  # the group is declared by the identity blueprint, not by this blueprint. If this blueprint runs
+  # before that group exists, `!Find` resolves to None and the policybinding entry fails validation
+  # (the BlueprintInstance stays status: ERROR without recording a new last_applied_hash) — a
+  # transient error, not a lockout: the existing titan-family binding keeps admitting everyone it
+  # did before. The worker discovers mounted blueprints hourly plus at startup, and measured gaps on
+  # this install reached ~50 minutes (docs/authentik-runbook.md §5), so force the apply rather than
+  # wait; proof is BlueprintInstance.status reaching successful, not the worker log's dispatch line.
   - model: authentik_policies.policybinding
     identifiers:
       target: !Find [authentik_core.application, [slug, vikunja]]
