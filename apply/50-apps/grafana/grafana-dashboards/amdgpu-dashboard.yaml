@@ -2,8 +2,15 @@
 # AMD GPU dashboard JSON
 #
 # Copied from ../k8s-casa apply/50-apps/casa/grafana-dashboards/amdgpu-dashboard.yaml and then
-# diverged: this copy adds an "Inference" row (requests deferred/processing, KV cache tokens)
-# and additive Crucible compatibility targets.
+# diverged: this copy adds an "Inference" row (requests deferred/processing, KV cache tokens),
+# additive Crucible compatibility targets, and a "Crucible clients (nginx)" row read from
+# llm01's nginx access log in casa's Loki.
+#
+# The client panels are the only Loki-backed panels on this board. They read
+# {hostname="llm01",application="nginx"} (rsyslog journald forwarding), parse the combined access
+# log with a LogQL pattern, and exclude /health and /metrics probes with `path !~ ...`. The
+# dashboard therefore needs its own `loki` datasource variable. Per-request latency is not in
+# this log format; adding $request_time would be a separate nixos-configurations change.
 #
 # Crucible targets use raw crucible_* metrics from the same llm01 scrape. Crucible exports no
 # model label on the wire; it comes from the shared casa-halogen scrape's static label. The
@@ -1462,6 +1469,366 @@ data:
           ],
           "title": "KV cache tokens",
           "type": "timeseries"
+        },
+        {
+          "collapsed": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "$datasource"
+          },
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 53
+          },
+          "id": 26,
+          "title": "Crucible clients (nginx)",
+          "type": "row"
+        },
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "$loki"
+          },
+          "description": "Requests per second to the crucible nginx front end on llm01, grouped by client IP and User-Agent (nginx access log in Loki). /health and /metrics probes are filtered out. The User-Agent identifies the client (pi, OpenAI/Python, python-httpx, hindsight, curl, ...).",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps",
+              "min": 0,
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 30,
+                "lineWidth": 1,
+                "showPoints": "never",
+                "stacking": {
+                  "mode": "normal",
+                  "group": "A"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 54
+          },
+          "id": 27,
+          "options": {
+            "legend": {
+              "calcs": [
+                "mean",
+                "last",
+                "max"
+              ],
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "loki",
+                "uid": "$loki"
+              },
+              "expr": "sum by (remote_addr, user_agent) (rate({hostname=\"llm01\",application=\"nginx\"} | pattern \"<_> nginx: <remote_addr> - - [<_>] \\\"<method> <path> HTTP/<_>\\\" <status> <bytes_sent> \\\"<referer>\\\" \\\"<user_agent>\\\"\" | path !~ \"/health|/metrics\" [5m]))",
+              "legendFormat": "{{remote_addr}} {{user_agent}}",
+              "refId": "A"
+            }
+          ],
+          "title": "Clients over time",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "$loki"
+          },
+          "description": "Total requests over the dashboard time range per client, with 4xx/5xx responses and response bytes sent. From the nginx access log in Loki; /health and /metrics probes are filtered out. Empty errors column means no error responses for that client in the window.",
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "align": "auto",
+                "cellOptions": {
+                  "type": "auto"
+                },
+                "filterable": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Value #C"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "bytes"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "user_agent"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 320
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "remote_addr"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 130
+                  }
+                ]
+              }
+            ]
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 54
+          },
+          "id": 28,
+          "options": {
+            "showHeader": true,
+            "sortBy": [
+              {
+                "displayName": "Requests",
+                "desc": true
+              }
+            ]
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "loki",
+                "uid": "$loki"
+              },
+              "expr": "sum by (remote_addr, user_agent) (count_over_time({hostname=\"llm01\",application=\"nginx\"} | pattern \"<_> nginx: <remote_addr> - - [<_>] \\\"<method> <path> HTTP/<_>\\\" <status> <bytes_sent> \\\"<referer>\\\" \\\"<user_agent>\\\"\" | path !~ \"/health|/metrics\" [$__range]))",
+              "instant": true,
+              "queryType": "instant",
+              "refId": "A"
+            },
+            {
+              "datasource": {
+                "type": "loki",
+                "uid": "$loki"
+              },
+              "expr": "sum by (remote_addr, user_agent) (count_over_time({hostname=\"llm01\",application=\"nginx\"} | pattern \"<_> nginx: <remote_addr> - - [<_>] \\\"<method> <path> HTTP/<_>\\\" <status> <bytes_sent> \\\"<referer>\\\" \\\"<user_agent>\\\"\" | path !~ \"/health|/metrics\" | status >= 400 [$__range]))",
+              "instant": true,
+              "queryType": "instant",
+              "refId": "B"
+            },
+            {
+              "datasource": {
+                "type": "loki",
+                "uid": "$loki"
+              },
+              "expr": "sum by (remote_addr, user_agent) (sum_over_time({hostname=\"llm01\",application=\"nginx\"} | pattern \"<_> nginx: <remote_addr> - - [<_>] \\\"<method> <path> HTTP/<_>\\\" <status> <bytes_sent> \\\"<referer>\\\" \\\"<user_agent>\\\"\" | path !~ \"/health|/metrics\" | unwrap bytes_sent [$__range]))",
+              "instant": true,
+              "queryType": "instant",
+              "refId": "C"
+            }
+          ],
+          "transformations": [
+            {
+              "id": "merge",
+              "options": {}
+            },
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "Time": true
+                },
+                "indexByName": {},
+                "renameByName": {
+                  "remote_addr": "Client IP",
+                  "user_agent": "User-Agent",
+                  "Value #A": "Requests",
+                  "Value #B": "Errors",
+                  "Value #C": "Bytes sent"
+                }
+              }
+            }
+          ],
+          "title": "Top clients",
+          "type": "table"
+        },
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "$loki"
+          },
+          "description": "Requests per second grouped by HTTP method and path. /v1/chat/completions and /v1/systemone are the model-call paths; /v1/models and /api/* are client discovery calls. /health and /metrics are filtered out.",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps",
+              "min": 0,
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 30,
+                "lineWidth": 1,
+                "showPoints": "never",
+                "stacking": {
+                  "mode": "normal",
+                  "group": "A"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 62
+          },
+          "id": 29,
+          "options": {
+            "legend": {
+              "calcs": [
+                "mean",
+                "last",
+                "max"
+              ],
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "loki",
+                "uid": "$loki"
+              },
+              "expr": "sum by (method, path) (rate({hostname=\"llm01\",application=\"nginx\"} | pattern \"<_> nginx: <remote_addr> - - [<_>] \\\"<method> <path> HTTP/<_>\\\" <status> <bytes_sent> \\\"<referer>\\\" \\\"<user_agent>\\\"\" | path !~ \"/health|/metrics\" [5m]))",
+              "legendFormat": "{{method}} {{path}}",
+              "refId": "A"
+            }
+          ],
+          "title": "Requests by endpoint",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "$loki"
+          },
+          "description": "Requests per second grouped by HTTP response status. 200 is normal; 404 usually means an unknown model or path; 499 means the client closed the connection before nginx finished (common for aborted streaming requests). /health and /metrics are filtered out.",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps",
+              "min": 0,
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "bars",
+                "fillOpacity": 30,
+                "lineWidth": 1,
+                "showPoints": "never",
+                "stacking": {
+                  "mode": "normal",
+                  "group": "A"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 62
+          },
+          "id": 30,
+          "options": {
+            "legend": {
+              "calcs": [
+                "mean",
+                "last",
+                "max"
+              ],
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "loki",
+                "uid": "$loki"
+              },
+              "expr": "sum by (status) (rate({hostname=\"llm01\",application=\"nginx\"} | pattern \"<_> nginx: <remote_addr> - - [<_>] \\\"<method> <path> HTTP/<_>\\\" <status> <bytes_sent> \\\"<referer>\\\" \\\"<user_agent>\\\"\" | path !~ \"/health|/metrics\" [5m]))",
+              "legendFormat": "{{status}}",
+              "refId": "A"
+            }
+          ],
+          "title": "Responses by status",
+          "type": "timeseries"
         }
       ],
       "refresh": "30s",
@@ -1492,6 +1859,20 @@ data:
             "skipUrlSync": false,
             "typeaheadQuery": "",
             "useTags": false
+          },
+          {
+            "name": "loki",
+            "type": "datasource",
+            "label": "Loki",
+            "query": "loki",
+            "current": {
+              "text": "Loki",
+              "value": "Loki"
+            },
+            "hide": 0,
+            "refresh": 1,
+            "includeAll": false,
+            "multi": false
           },
           {
             "name": "instance",

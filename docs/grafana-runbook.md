@@ -54,7 +54,7 @@ label at all, while its k8s scrapes do.
 | disk | `node_filesystem_*` | same set; 9 filesystems on titan |
 | comin | `comin_*` | 13 devices including `192.168.133.1:4243` |
 | postgres | `pg_*` filtered on `service="postgres-exporter"` | **casa's database.** titan's CNPG databases are **not** here — CNPG's exporter is not scraped into this Prometheus. This is a gap in the metrics pipeline, not a broken board |
-| amdgpu | `node_drm_*`, plus `llamacpp:*` and `crucible_*` inference panels (`Generation TPS`, `Prompt TPS / input rate`, `Tokens generated/s`, `Requests deferred / processing`, `KV cache tokens`, daily tokens) | whatever has a GPU; the metric family exists with one series. The LLM panels resolve on the shared Prometheus through the `casa-halogen` scrape; Crucible targets use its raw engine counters and gauges while legacy `llamacpp` targets remain; Crucible's prompt rate is cache-inclusive because it exposes no processed-only prompt-token counter |
+| amdgpu | `node_drm_*`, `llamacpp:*` and `crucible_*` inference panels (`Generation TPS`, `Prompt TPS / input rate`, `Tokens generated/s`, `Requests deferred / processing`, `KV cache tokens`, daily tokens), plus Loki nginx access-log panels (`Crucible clients (nginx)` row) | whatever has a GPU; the metric family exists with one series. The LLM panels resolve on the shared Prometheus through the `casa-halogen` scrape; Crucible targets use its raw engine counters and gauges while legacy `llamacpp` targets remain; Crucible's prompt rate is cache-inclusive because it exposes no processed-only prompt-token counter. The client panels read `{hostname="llm01",application="nginx"}` from Loki and exclude `/health` and `/metrics` probes |
 | alerts | `alertmanager_*` | casa's Alertmanager. titan runs none |
 | security-scans | `kube_job_status_*` + Loki log lines | casa's scan jobs. titan's pod logs are in the same Loki under `cluster="titan"`, but no titan job runs these scans, so the Findings rows are thin by construction |
 
@@ -152,6 +152,9 @@ shared Prometheus the rest of the board reads (via the `casa-halogen` ScrapeConf
 titan-side only: casa's own copy is untouched; the titan-side copy also carries additive Crucible
 compatibility targets alongside the legacy `llamacpp` targets and titles its prompt panel
 `Prompt TPS / input rate` because Crucible exposes no processed-only prompt-token counter.
+Amended for the `Crucible clients (nginx)` row: the titan-side copy adds a `loki` datasource
+variable and four panels reading `{hostname="llm01",application="nginx"}` from casa's Loki,
+filtering `/health` and `/metrics`.
 The rule's premise — that a copied file is an unmodified copy — no longer holds for this one, so
 the single-`cmp` re-sync proof no longer applies to it.
 

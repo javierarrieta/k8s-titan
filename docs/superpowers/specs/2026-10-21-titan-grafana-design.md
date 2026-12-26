@@ -58,7 +58,7 @@ or this repository. Nothing here is a guess carried forward.
 | D4 | **`apply/50-apps/grafana/`, shared `apps` stage, own namespace `observability`** | Declined: a new `70-observability` stage, which is what §3.2 of the scale-out spec reads as when read literally. The tree already declined that for open-webui (D6 there) and for coder. The spec text conflates "own namespace" with "own stage"; that is a defect in the spec, not in this decision, and is amended in `2026-10-19-titan-app-scale-out-design.md` §3.1/§3.2 as its own commit |
 | D5 | **Official `grafana/grafana`, pinned by digest** | `teslamate/grafana` — what both casa and tesla-boards use — ships Tesla's dashboards and provisions a Postgres datasource from `DATABASE_*`. Neither is wanted here, and inheriting the image would inherit both |
 | D6 | **`allowUiUpdates: false` on every dashboard provider** | casa provisions with `editable: true`, which lets a browser edit silently diverge from git and survive every later apply. This repo already has a written rule about live drift being invisible to `make dry-run`; git is the only editor of a dashboard here |
-| D7 | **The `amdgpu` dashboard copy is edited — parity with `k8s-casa` is broken, deliberately.** `amdgpu-dashboard.yaml` now carries two new `llamacpp:*` panels — `Requests deferred / processing` and `KV cache tokens` — that the casa copy does not have. The panels query the same shared Prometheus the rest of the board reads (via the `casa-halogen` ScrapeConfig), so the divergence is additive and data-side, not a broken copy. It is a **titan-side** divergence: casa's own board is untouched; amended 2026-12-24, the titan-side copy also carries additive Crucible compatibility targets from raw `crucible_*` metrics alongside the unchanged legacy `llamacpp` targets, and its prompt panel is now `Prompt TPS / input rate` because Crucible's prompt-token counter includes prefix-cache hits |
+| D7 | **The `amdgpu` dashboard copy is edited — parity with `k8s-casa` is broken, deliberately.** `amdgpu-dashboard.yaml` now carries two new `llamacpp:*` panels — `Requests deferred / processing` and `KV cache tokens` — that the casa copy does not have. The panels query the same shared Prometheus the rest of the board reads (via the `casa-halogen` ScrapeConfig), so the divergence is additive and data-side, not a broken copy. It is a **titan-side** divergence: casa's own board is untouched; amended 2026-12-24, the titan-side copy also carries additive Crucible compatibility targets from raw `crucible_*` metrics alongside the unchanged legacy `llamacpp` targets, and its prompt panel is now `Prompt TPS / input rate` because Crucible's prompt-token counter includes prefix-cache hits; amended 2026-12-26, it adds a `loki` datasource variable and the `Crucible clients (nginx)` row (Clients over time, Top clients, Requests by endpoint, Responses by status) from `{hostname="llm01",application="nginx"}` in casa's Loki, excluding `/health` and `/metrics` |
 
 ## 4. Layout
 
@@ -130,6 +130,13 @@ processed-only prompt-token counter: its series divides all prompt tokens (inclu
 hits) by uncached prefill seconds and is not directly comparable to the legacy series. The
 divergence remains a **titan-side** one: casa's copy is untouched.
 
+**2026-12-26 amendment — Crucible client panels.** The titan-side copy also carries a `loki`
+datasource variable and a `Crucible clients (nginx)` row (Clients over time, Top clients, Requests by
+endpoint, Responses by status) reading llm01's nginx access log from casa's Loki with
+`{hostname="llm01",application="nginx"}`. `/health` and `/metrics` probes are filtered out. The
+combined log line carries client IP, method/path, status, bytes and User-Agent, not latency.
+The divergence remains **titan-side** only: casa's copy is untouched.
+
 The provisioning ConfigMap declares one provider per dashboard, `type: file`, folders `Servers` /
 `Databases` / `Monitoring` / `Security` as casa has them, `disableDeletion: false`, and
 `allowUiUpdates: false` per D6.
@@ -142,7 +149,7 @@ What each board shows, given D1, so nobody mistakes an empty panel for a broken 
 | disk | `node_filesystem_*` | same, 9 filesystems on titan |
 | comin | `comin_*` | 13 devices including `192.168.133.1:4243` |
 | postgres | `pg_*` filtered on `service="postgres-exporter"` | casa's exporter. **titan's CNPG databases are not here** — CNPG's own exporter is not scraped into this Prometheus, so this board is casa's database and nothing else |
-| amdgpu | `node_drm_*`, plus `llamacpp:*` and `crucible_*` inference panels (`Generation TPS`, `Prompt TPS / input rate`, `Tokens generated/s`, `Daily tokens (llamacpp / Crucible)`, `Requests deferred / processing`, `KV cache tokens`) | whatever has a GPU; the metric family exists with one series. The LLM panels resolve on the shared Prometheus through the `casa-halogen` scrape; Crucible targets use raw engine counters and gauges, while the legacy `llamacpp` targets remain |
+| amdgpu | `node_drm_*`, `llamacpp:*` and `crucible_*` inference panels (`Generation TPS`, `Prompt TPS / input rate`, `Tokens generated/s`, `Daily tokens (llamacpp / Crucible)`, `Requests deferred / processing`, `KV cache tokens`) + Loki nginx access-log panels (`Crucible clients (nginx)`) | whatever has a GPU; the metric family exists with one series. The LLM panels resolve on the shared Prometheus through the `casa-halogen` scrape; Crucible targets use raw engine counters and gauges, while the legacy `llamacpp` targets remain; the client panels read llm01 nginx access logs from Loki and filter `/health` and `/metrics` |
 | alerts | `alertmanager_*` | casa's Alertmanager. titan runs none |
 | security-scans | `kube_job_status_*` (Prometheus) + log lines (Loki) | casa's scan jobs. titan's pod logs are in the same Loki under `cluster="titan"`, but no titan job runs these scans |
 
