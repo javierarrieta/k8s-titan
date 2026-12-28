@@ -87,3 +87,45 @@ spec:
           applicationConsumerKeyRef:
             name: ovh-domain-secrets
             key: OVH_CONSUMER_KEY
+      # PrincipalEng zones live on a second OVH account. These issuers use a
+      # separate credential that must not be copied from the sibling
+      # ppaleng-dns-tf Terraform runner; docs/ovh-dns-credential.md records the
+      # credential and rotation. The chart derives the webhook's secret-reader
+      # Role resourceNames from these refs, so the new Secret name must stay
+      # present in the HelmRelease values.
+      - name: le-prod-ppaleng
+        create: true
+        kind: ClusterIssuer
+        cnameStrategy: None
+        acmeServerUrl: https://acme-v02.api.letsencrypt.org/directory
+        email: javier@techdelivery.es
+        ovhEndpointName: ovh-eu
+        ovhAuthenticationMethod: application
+        ovhAuthenticationRef:
+          applicationKeyRef:
+            name: ppaleng-ovh-domain-secrets
+            key: OVH_APPLICATION_KEY
+          applicationSecretRef:
+            name: ppaleng-ovh-domain-secrets
+            key: OVH_APPLICATION_SECRET
+          applicationConsumerKeyRef:
+            name: ppaleng-ovh-domain-secrets
+            key: OVH_CONSUMER_KEY
+      - name: le-staging-ppaleng
+        create: true
+        kind: ClusterIssuer
+        cnameStrategy: None
+        acmeServerUrl: https://acme-staging-v02.api.letsencrypt.org/directory
+        email: javier@techdelivery.es
+        ovhEndpointName: ovh-eu
+        ovhAuthenticationMethod: application
+        ovhAuthenticationRef:
+          applicationKeyRef:
+            name: ppaleng-ovh-domain-secrets
+            key: OVH_APPLICATION_KEY
+          applicationSecretRef:
+            name: ppaleng-ovh-domain-secrets
+            key: OVH_APPLICATION_SECRET
+          applicationConsumerKeyRef:
+            name: ppaleng-ovh-domain-secrets
+            key: OVH_CONSUMER_KEY

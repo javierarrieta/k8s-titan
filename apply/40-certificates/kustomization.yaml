@@ -9,3 +9,6 @@ resources:
   # www.techdelivery.es: the first certificate outside arrieta.eu; header states the OVH-
   # scope assumption and why the apex is not on it.
   - techdelivery-es.yaml
+  # PrincipalEng zones on the second OVH account; one Certificate per zone, no
+  # Reflector distribution until a consumer exists.
+  - ppaleng.yaml
