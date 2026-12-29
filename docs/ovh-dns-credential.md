@@ -151,19 +151,27 @@ OVH application for titan's cert-manager; it is not the existing
 `flux-system` used by the sibling `ppaleng-dns-tf` repository. Do not copy or
 rotate that sibling credential.
 
+The operator confirmed `ovh-eu` as the second account's endpoint during the PR
+#415 review; both issuers already use that value. The operator also confirmed
+that the token is restricted to titan's egress IP and has rights limited to the
+three zones. The IP address and credential values are intentionally not recorded.
+
 Create the application in the second account's OVH console with:
 
 | field | value |
 |---|---|
 | Application name | `k8s-titan-cert-manager-ppaleng` |
 | Description | DNS-01 challenge records for PrincipalEng zones on titan |
-| Validity | finite — as short as rotation can tolerate |
+| Validity | unlimited — accepted operator exception; finite validity over 30 days is unavailable |
 | Rights | `GET`, `POST`, `DELETE` on `/domain/zone/principaleng.eu/*`, `/domain/zone/yourprincipaleng.eu/*`, and `/domain/zone/yourprincipaleng.com/*` — these zones only |
 | Restrict IPs | titan's public egress IPv4 |
 
 The pinned webhook 0.9.20 source cited in §1 does not use `PUT` or
-`GET /domain/zone`. If either the IP restriction or finite validity is
-deliberately omitted, record the reason here before implementation.
+`GET /domain/zone`. The table records the operator-confirmed settings and the
+accepted validity exception. The operator reported that a finite validity longer
+than 30 days is unavailable; unlimited is the only option above that bound. The
+staging DNS-01 proof remains a separate prerequisite. Do not record the concrete
+IP address or credential values here.
 
 Encrypt it with the same staging flow as §2, using the distinct staging file and
 Secret identity:
@@ -181,8 +189,9 @@ Then list `ppaleng-ovh-domain-secrets.yaml` in
 
 The single webhook release and pod can technically read both OVH Secrets; the
 boundary between the two accounts is at the issuer and rotation layer, not pod
-runtime isolation. Prove a narrowed credential against `le-staging-ppaleng`
-before relying on production issuance.
+runtime isolation. Prove a narrowed credential with the committed staging
+Certificates before the production Certificate follow-up; no staging result is
+recorded yet.
 
 ## Rotating
 
