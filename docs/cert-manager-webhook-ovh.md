@@ -74,19 +74,21 @@ kubectl -n cert-manager get helmrelease cert-manager-webhook-ovh
 
 `Ready=True` on the Titan issuers is the same evidence as in
 `docs/ovh-dns-credential.md` §3. PrincipalEng readiness alone does not prove
-DNS-01; its staging proof remains pending below. A red `HelmRelease` naming
+DNS-01; the completed staging proof is recorded below. A red `HelmRelease` naming
 `values don't meet the specifications of the schema` means the values were never
 fixed — the live 0.6.0 objects are untouched in that state, because Helm validates
 before it applies, so renewals keep working on the old webhook while the release
 is red.
 
+## PrincipalEng staging proof
+
+On 2026-12-29, `principaleng-eu-staging`, `yourprincipaleng-eu-staging`, and
+`yourprincipaleng-com-staging` became Ready using `le-staging-ppaleng`. Each
+covers its zone apex and wildcard with a distinct staging Secret. This proves
+the staged DNS-01 path for all three zones; it does not prove production issuance.
+
 ## Not proven
 
-- **The PrincipalEng staging proof is pending.** PR #415 now includes three
-  staging Certificate manifests using `le-staging-ppaleng`; no end-to-end DNS-01
-  result for their three zones has been recorded. Do not change them to
-  production Certificates until the approved live reconcile and results are
-  recorded here.
 - **No end-to-end DNS-01 challenge has been observed against 0.9.19 on this cluster.**
   The chart declares no minimum cert-manager version and cert-manager is pinned 1.21.3;
   the render diff and a `Ready` issuer are the evidence available offline, and they are

@@ -9,5 +9,5 @@ resources:
   # www.techdelivery.es: the first certificate outside arrieta.eu; header states the OVH-
   # scope assumption and why the apex is not on it.
   - techdelivery-es.yaml
-  # PrincipalEng staging proof only; production Certificates remain deferred.
-  - ppaleng-staging.yaml
+  # PrincipalEng production Certificates; staging proof completed 2026-12-29.
+  - ppaleng.yaml
