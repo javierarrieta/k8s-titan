@@ -1,0 +1,157 @@
+# principaleng-site — public marketing site at https://www.principaleng.eu.
+# Static nginx image; the operator selected the 0.0.1 tag pin. The GHCR package
+# was verified anonymously pullable before this manifest was written.
+# PUBLIC BY DECISION: no AUTH middleware. This host is outside titan.arrieta.eu,
+# so the titan-only ingress-auth gate does not scan it; this header records why.
+# The apex redirects to www. PrincipalEng-specific Middleware names avoid the
+# existing Techdelivery Middlewares in the shared site namespace.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: principaleng-site
+  labels:
+    app: principaleng-site
+  namespace: site
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: principaleng-site
+  template:
+    metadata:
+      labels:
+        app: principaleng-site
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+      containers:
+        - name: site
+          image: ghcr.io/principaleng/principaleng-site:0.0.1
+          ports:
+            - name: http
+              containerPort: 8080
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 200m
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: cache
+              mountPath: /var/cache/nginx
+          readinessProbe:
+            httpGet: {path: /, port: http}
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /, port: http}
+            periodSeconds: 20
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
+        - name: cache
+          emptyDir:
+            sizeLimit: 32Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: principaleng-site
+  labels:
+    app: principaleng-site
+  namespace: site
+spec:
+  type: ClusterIP
+  selector:
+    app: principaleng-site
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: principaleng-redirect-to-https
+  namespace: site
+spec:
+  redirectScheme:
+    scheme: https
+    permanent: true
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: principaleng-redirect-to-www
+  namespace: site
+spec:
+  redirectRegex:
+    permanent: true
+    regex: ^https://principaleng\.eu(:[0-9]+)?(/.*)?$
+    replacement: https://www.principaleng.eu${2}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: principaleng-site
+  namespace: site
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web,websecure
+    traefik.ingress.kubernetes.io/router.middlewares: site-principaleng-redirect-to-https@kubernetescrd
+spec:
+  ingressClassName: traefik
+  rules:
+  - host: www.principaleng.eu
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: principaleng-site
+            port:
+              number: 80
+  tls:
+  - hosts:
+    - www.principaleng.eu
+    secretName: principaleng-eu-tls
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: principaleng-apex
+  namespace: site
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web,websecure
+    traefik.ingress.kubernetes.io/router.middlewares: site-principaleng-redirect-to-https@kubernetescrd,site-principaleng-redirect-to-www@kubernetescrd
+spec:
+  ingressClassName: traefik
+  rules:
+  - host: principaleng.eu
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: principaleng-site
+            port:
+              number: 80
+  tls:
+  - hosts:
+    - principaleng.eu
+    secretName: principaleng-eu-tls
