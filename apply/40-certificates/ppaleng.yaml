@@ -14,6 +14,12 @@ spec:
   dnsNames:
     - principaleng.eu
     - "*.principaleng.eu"
+  secretTemplate:
+    annotations:
+      reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
+      reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: "site"
+      reflector.v1.k8s.emberstack.com/reflection-auto-enabled: "true"
+      reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "site"
 ---
 apiVersion: cert-manager.io/v1
 kind: Certificate
