@@ -5,9 +5,9 @@ Status: draft for operator review
 
 ## 1. Purpose and scope
 
-Prepare cert-manager for the three PrincipalEng DNS zones managed in
-`../ppaleng-dns-tf` on titan. This change adds staging Certificates for the
-proof in §5; production Certificate objects remain deferred until that proof.
+Issue production certificates for the three PrincipalEng DNS zones managed in
+`../ppaleng-dns-tf` on titan. The staging DNS-01 proof completed on 2026-12-29;
+this change replaces the staging Certificates with production Certificates.
 The zones are:
 
 - `principaleng.eu`
@@ -41,31 +41,31 @@ ACME email `javier@techdelivery.es`. Both read the new Secret
 The webhook chart derives its Secret-reader RBAC from the issuer references, so
 the new Secret reference must be present in the HelmRelease values.
 
-### D2 — staging Certificates now, production later
+### D2 — production Certificates
 
-This change creates three Certificate objects in namespace `certificates`, each
-using `le-staging-ppaleng`. Each covers its zone apex and wildcard. Distinct
-staging Secret names keep the proof separate from production:
+This change creates three production Certificate objects in namespace
+`certificates`, each using `le-prod-ppaleng`. Each covers its zone apex and
+wildcard:
 
-| Zone | Staging Certificate / Secret | Production Certificate / Secret |
+| Certificate | DNS names | Resulting Secret |
 | --- | --- | --- |
-| `principaleng.eu` | `principaleng-eu-staging` / `principaleng-eu-staging-tls` | `principaleng-eu` / `principaleng-eu-tls` |
-| `yourprincipaleng.eu` | `yourprincipaleng-eu-staging` / `yourprincipaleng-eu-staging-tls` | `yourprincipaleng-eu` / `yourprincipaleng-eu-tls` |
-| `yourprincipaleng.com` | `yourprincipaleng-com-staging` / `yourprincipaleng-com-staging-tls` | `yourprincipaleng-com` / `yourprincipaleng-com-tls` |
+| `principaleng-eu` | `principaleng.eu`, `*.principaleng.eu` | `principaleng-eu-tls` |
+| `yourprincipaleng-eu` | `yourprincipaleng.eu`, `*.yourprincipaleng.eu` | `yourprincipaleng-eu-tls` |
+| `yourprincipaleng-com` | `yourprincipaleng.com`, `*.yourprincipaleng.com` | `yourprincipaleng-com-tls` |
 
-After the §5 staging proof, the follow-up will replace the staging objects with
-the production names above and use `le-prod-ppaleng`. Separate Certificates keep
-renewal and TLS Secret distribution independent for each zone. A single six-SAN
-Certificate was considered but rejected because it couples renewal and
-distribution across all three zones.
+The staging objects `principaleng-eu-staging`, `yourprincipaleng-eu-staging`, and
+`yourprincipaleng-com-staging` are removed by this change. Their staging Secrets
+are not reused; cleanup of those Secrets requires separate approval. Separate
+production Certificates keep renewal and TLS Secret distribution independent for
+each zone. A single six-SAN Certificate was considered but rejected because it
+couples renewal and distribution across all three zones.
 
 ### D3 — no consumer wiring in this change
 
 There are no PrincipalEng Ingresses or other consumers in this repository. This
 change therefore adds no namespace, stage, Ingress, Reflector annotations, or
-production Certificate Secrets. The staging Secrets remain in namespace
-`certificates` and are not distributed. Any future production Certificate
-Secrets will remain there until consumer wiring is added.
+additional consumer wiring. The production Certificate Secrets remain in
+namespace `certificates` until consumer wiring is added.
 
 When a consumer is later added, the relevant Certificate must carry the
 enabling annotations
@@ -132,19 +132,16 @@ file or by offline rendering. They require the live checks below.
 
 | File | Change |
 | --- | --- |
-| `apply/20-infra/cert-manager/ovh-webhook.yaml` | Add the production and staging PrincipalEng issuers and their Secret references. |
-| `apply/10-secrets/ppaleng-ovh-domain-secrets.yaml` | The operator authors and encrypts the ppaleng OVH credential Secret per §3 and §5, staged and moved to this final name before implementation completes. |
-| `apply/10-secrets/kustomization.yaml` | List the new Secret explicitly. |
-| `apply/40-certificates/ppaleng-staging.yaml` | Add the three staging Certificate objects with distinct staging Secret names. |
-| `apply/40-certificates/kustomization.yaml` | List the staging Certificate file explicitly. |
+| `apply/40-certificates/ppaleng.yaml` | Replace the three staging Certificate objects with production Certificates using `le-prod-ppaleng` and production Secret names. |
+| `apply/40-certificates/kustomization.yaml` | List the production Certificate file explicitly. |
 | `docs/ovh-dns-credential.md` | Record the source-confirmed 0.9.20 verb set, the new ppaleng credential and rotation, and the accepted unlimited-validity exception. |
-| `docs/cert-manager-webhook-ovh.md` | Record the staging Certificate DNS-01 results after the approved live reconcile; keep production Certificates deferred until they pass. |
+| `docs/cert-manager-webhook-ovh.md` | Record the completed staging DNS-01 proof and the production rollout result. |
 
-No new Flux stage or namespace is introduced. This change adds only staging
-Certificates to `apply/40-certificates`; production Certificates remain deferred.
-The production follow-up must complete §5's live staging-proof gate first.
-Suspending the shared `certificates` Kustomization is not a substitute: it does
-not pause cert-manager renewals and affects `databases`, `apps`, and `tesla`.
+No new Flux stage or namespace is introduced. This change replaces the staging
+Certificates with production Certificates in `apply/40-certificates`; the staging
+proof was completed on 2026-12-29. Suspending the shared `certificates`
+Kustomization is not used: it does not pause cert-manager renewals and affects
+`databases`, `apps`, and `tesla`.
 
 ## 5. Validation and acceptance
 
@@ -154,9 +151,8 @@ not pause cert-manager renewals and affects `databases`, `apps`, and `tesla`.
   input per §3, and `apply/10-secrets/ppaleng-ovh-domain-secrets.yaml` exists as
   the SOPS-encrypted operator-authored file. Implementation stops until that
   file exists; no placeholder or plaintext Secret is committed.
-- The kustomize build includes the new Secret and all three staging Certificates,
-  but no production Certificates; the follow-up must replace the staging objects
-  with all three production Certificates.
+- The kustomize build includes the new Secret and all three production
+  Certificates, but no staging PrincipalEng Certificates.
 - `make check-ci` passes.
 - Rendering the pinned webhook chart shows both new ClusterIssuers and shows the
   rendered `secret-reader` Role's `resourceNames` includes both
@@ -180,12 +176,12 @@ not pause cert-manager renewals and affects `databases`, `apps`, and `tesla`.
   and elected to keep unlimited validity as an accepted exception. The exception
   is recorded in `docs/ovh-dns-credential.md`.
 
-### Live staging proof and production follow-up
+### Production rollout
 
 After separate operator approval to reconcile the live cluster:
 
 - Reconcile `secrets`, `infra`, and `certificates` so the new Secret, both
-  PrincipalEng ClusterIssuers, and the three staging Certificates are applied.
+  PrincipalEng ClusterIssuers, and the three production Certificates are applied.
   Do not suspend the shared `certificates` Kustomization: it contains existing
   Certificates and is depended on by `databases`, `apps`, and `tesla`, and Flux
   suspension does not stop cert-manager renewals.
@@ -199,17 +195,15 @@ After separate operator approval to reconcile the live cluster:
   cert-manager --as=system:serviceaccount:cert-manager:cert-manager-webhook-ovh`
   should report yes; `auth can-i` has been recorded as unreliable on this
   cluster in `docs/pv-restore-drill.md`.
-- Confirm that each of the three staging Certificates covers its zone apex and
-  wildcard and that every DNS-01 challenge succeeds. Record each challenge
-  result in `docs/cert-manager-webhook-ovh.md`; a green HelmRelease or an
-  offline build is not evidence that issuance succeeded. Keep the staging
-  Certificates and Secrets while the results are reviewed.
-- After the staging results are recorded and accepted, the production follow-up
-  will replace the three staging objects with the production names above, use
-  `le-prod-ppaleng`, reconcile `certificates`, and confirm each production
-  Certificate becomes Ready and each expected production Secret exists in
-  namespace `certificates`. Any cleanup of staging Secrets requires separate
-  approval.
+- Confirm that each of the three production Certificates covers its zone apex and
+  wildcard and becomes Ready. Confirm each expected production Secret exists in
+  namespace `certificates`; record the result in
+  `docs/cert-manager-webhook-ovh.md`. A green HelmRelease or an offline build is
+  not evidence that issuance succeeded.
+- The staging proof completed on 2026-12-29 with all three staging Certificates
+  Ready. This change replaces the staging Certificate objects. Cleanup of the
+  staging Secrets requires separate approval; do not delete Secrets manually as
+  part of this rollout.
 
 No live apply, push, merge, DNS change, or production certificate issuance is
 authorized by this specification without the separate operator approval named in

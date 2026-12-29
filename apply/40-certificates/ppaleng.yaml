@@ -1,15 +1,15 @@
-# PrincipalEng staging proof only. Distinct Secret names keep these objects
-# separate from the production Certificates added after the DNS-01 checks.
+# PrincipalEng production Certificates. The staging DNS-01 proof completed on
+# 2026-12-29; these objects replace the staging Certificates.
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
-  name: principaleng-eu-staging
+  name: principaleng-eu
   namespace: certificates
 spec:
-  secretName: principaleng-eu-staging-tls
+  secretName: principaleng-eu-tls
   issuerRef:
     kind: ClusterIssuer
-    name: le-staging-ppaleng
+    name: le-prod-ppaleng
   commonName: principaleng.eu
   dnsNames:
     - principaleng.eu
@@ -18,13 +18,13 @@ spec:
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
-  name: yourprincipaleng-eu-staging
+  name: yourprincipaleng-eu
   namespace: certificates
 spec:
-  secretName: yourprincipaleng-eu-staging-tls
+  secretName: yourprincipaleng-eu-tls
   issuerRef:
     kind: ClusterIssuer
-    name: le-staging-ppaleng
+    name: le-prod-ppaleng
   commonName: yourprincipaleng.eu
   dnsNames:
     - yourprincipaleng.eu
@@ -33,13 +33,13 @@ spec:
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
-  name: yourprincipaleng-com-staging
+  name: yourprincipaleng-com
   namespace: certificates
 spec:
-  secretName: yourprincipaleng-com-staging-tls
+  secretName: yourprincipaleng-com-tls
   issuerRef:
     kind: ClusterIssuer
-    name: le-staging-ppaleng
+    name: le-prod-ppaleng
   commonName: yourprincipaleng.com
   dnsNames:
     - yourprincipaleng.com

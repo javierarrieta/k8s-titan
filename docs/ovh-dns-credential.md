@@ -189,9 +189,8 @@ Then list `ppaleng-ovh-domain-secrets.yaml` in
 
 The single webhook release and pod can technically read both OVH Secrets; the
 boundary between the two accounts is at the issuer and rotation layer, not pod
-runtime isolation. Prove a narrowed credential with the committed staging
-Certificates before the production Certificate follow-up; no staging result is
-recorded yet.
+runtime isolation. The committed staging Certificates proved the narrowed
+credential path on 2026-12-29; production issuance is a separate step.
 
 ## Rotating
 
